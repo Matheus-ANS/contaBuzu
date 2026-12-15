@@ -26,8 +26,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $erro = 'Por favor, preencha todos os campos.';
     } else {
         try {
-            // Consulta usuário na tabela usuarios do banco contaBuzu (incluindo o status ativo e cargo)
-            $stmt = $pdo->prepare("SELECT idusuarios, nome, login, senha, email, acesso, cargo, ativo FROM usuarios WHERE login = ? LIMIT 1");
+            // Consulta usuário na tabela cb_usuarios do banco contaBuzu (incluindo o status ativo e cargo)
+            $stmt = $pdo->prepare("SELECT idusuarios, nome, login, senha, email, acesso, cargo, ativo FROM cb_usuarios WHERE login = ? LIMIT 1");
             $stmt->execute([$loginInput]);
             $user = $stmt->fetch();
 

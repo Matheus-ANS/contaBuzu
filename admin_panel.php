@@ -13,7 +13,7 @@ require_once 'db.php';
 
 // Validação estrita do privilégio de administrador e status ativo diretamente no banco de dados
 try {
-    $stmtAdminCheck = $pdo->prepare("SELECT acesso, cargo, nome, login, ativo FROM usuarios WHERE idusuarios = ? LIMIT 1");
+    $stmtAdminCheck = $pdo->prepare("SELECT acesso, cargo, nome, login, ativo FROM cb_usuarios WHERE idusuarios = ? LIMIT 1");
     $stmtAdminCheck->execute([$_SESSION['usuario_id']]);
     $userDbData = $stmtAdminCheck->fetch();
 
@@ -60,30 +60,28 @@ $activeTab = 'tab-linhas';
 // Helper para identificar a tabela real que possui dados ou existe (singular vs plural)
 $getRealTable = function($tableSingular, $tablePlural) use ($pdo) {
     try {
-        $hasS = false;
-        $hasP = false;
-        $stS = $pdo->query("SHOW TABLES LIKE '$tableSingular'");
-        if ($stS && count($stS->fetchAll()) > 0) $hasS = true;
-        $stP = $pdo->query("SHOW TABLES LIKE '$tablePlural'");
-        if ($stP && count($stP->fetchAll()) > 0) $hasP = true;
-
-        if ($hasS && $hasP) {
-            $countS = (int)$pdo->query("SELECT COUNT(*) FROM `$tableSingular`")->fetchColumn();
-            if ($countS > 0) return $tableSingular;
-            $countP = (int)$pdo->query("SELECT COUNT(*) FROM `$tablePlural`")->fetchColumn();
-            if ($countP > 0) return $tablePlural;
-            return $tableSingular;
+        $cleanS = preg_replace('/^cb_/', '', $tableSingular);
+        $cleanP = preg_replace('/^cb_/', '', $tablePlural);
+        $candidates = [
+            'cb_' . $cleanS,
+            'cb_' . $cleanP,
+            $tableSingular,
+            $tablePlural
+        ];
+        foreach ($candidates as $cand) {
+            $st = $pdo->query("SHOW TABLES LIKE '$cand'");
+            if ($st && count($st->fetchAll()) > 0) {
+                return $cand;
+            }
         }
-        if ($hasS) return $tableSingular;
-        if ($hasP) return $tablePlural;
     } catch (\Exception $e) {}
-    return $tableSingular;
+    return 'cb_' . preg_replace('/^cb_/', '', $tableSingular);
 };
 
 // Helper seguro para obter colunas da tabela linha
 $getColsLinha = function() use ($pdo) {
     try {
-        $stmt = $pdo->query("SHOW COLUMNS FROM linha");
+        $stmt = $pdo->query("SHOW COLUMNS FROM cb_linha");
         if ($stmt) {
             return $stmt->fetchAll(PDO::FETCH_COLUMN);
         }
@@ -108,6 +106,30 @@ $formatNumeroLinha = function($val) {
 
 $formatDescricaoLinha = function($val) {
     return mb_strtoupper(trim((string)$val), 'UTF-8');
+};
+
+// Helper para detecção automática de delimitador CSV
+$detectCsvDelimiter = function($filepath) {
+    $delimiters = [';', ',', "\t", '|'];
+    $handle = @fopen($filepath, 'r');
+    if (!$handle) return ';';
+    $counts = [';' => 0, ',' => 0, "\t" => 0, '|' => 0];
+    $linesRead = 0;
+    while (($line = fgets($handle)) !== false && $linesRead < 6) {
+        $line = preg_replace('/^\xEF\xBB\xBF/', '', trim($line));
+        if ($line === '') continue;
+        foreach ($delimiters as $d) {
+            $parts = str_getcsv($line, $d);
+            if (count($parts) > 1) {
+                $counts[$d] += count($parts);
+            }
+        }
+        $linesRead++;
+    }
+    fclose($handle);
+    arsort($counts);
+    $best = key($counts);
+    return ($counts[$best] > 0) ? $best : ';';
 };
 
 // ==========================================
@@ -141,7 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $colsLinha = $getColsLinha();
                 if (in_array('numero', $colsLinha) && in_array('descricao', $colsLinha)) {
                     if (in_array('linha', $colsLinha)) {
-                        $stmt = $pdo->prepare("INSERT INTO linha (numero, descricao, linha, ativo) VALUES (:numero, :descricao, :linha, :ativo)");
+                        $stmt = $pdo->prepare("INSERT INTO cb_linha (numero, descricao, linha, ativo) VALUES (:numero, :descricao, :linha, :ativo)");
                         $stmt->execute([
                             ':numero'    => $numero,
                             ':descricao' => $descricao,
@@ -149,7 +171,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             ':ativo'     => $ativo
                         ]);
                     } else {
-                        $stmt = $pdo->prepare("INSERT INTO linha (numero, descricao, ativo) VALUES (:numero, :descricao, :ativo)");
+                        $stmt = $pdo->prepare("INSERT INTO cb_linha (numero, descricao, ativo) VALUES (:numero, :descricao, :ativo)");
                         $stmt->execute([
                             ':numero'    => $numero,
                             ':descricao' => $descricao,
@@ -158,7 +180,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 } else {
                     $valLinha = ($numero !== '' ? $numero . ' - ' : '') . $descricao;
-                    $stmt = $pdo->prepare("INSERT INTO linha (linha, ativo) VALUES (:linha, :ativo)");
+                    $stmt = $pdo->prepare("INSERT INTO cb_linha (linha, ativo) VALUES (:linha, :ativo)");
                     $stmt->execute([':linha' => $valLinha, ':ativo' => $ativo]);
                 }
                 $mensagemSucesso = "Linha " . ($numero !== '' ? "nº $numero " : "") . ($descricao !== '' ? "'$descricao' " : "") . "cadastrada com sucesso!";
@@ -178,7 +200,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $colsLinha = $getColsLinha();
                 if (in_array('numero', $colsLinha) && in_array('descricao', $colsLinha)) {
                     if (in_array('linha', $colsLinha)) {
-                        $stmt = $pdo->prepare("UPDATE linha SET numero = :numero, descricao = :descricao, linha = :linha, ativo = :ativo WHERE idLinha = :id");
+                        $stmt = $pdo->prepare("UPDATE cb_linha SET numero = :numero, descricao = :descricao, linha = :linha, ativo = :ativo WHERE idLinha = :id");
                         $stmt->execute([
                             ':numero'    => $numero,
                             ':descricao' => $descricao,
@@ -187,7 +209,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             ':id'        => $idLinha
                         ]);
                     } else {
-                        $stmt = $pdo->prepare("UPDATE linha SET numero = :numero, descricao = :descricao, ativo = :ativo WHERE idLinha = :id");
+                        $stmt = $pdo->prepare("UPDATE cb_linha SET numero = :numero, descricao = :descricao, ativo = :ativo WHERE idLinha = :id");
                         $stmt->execute([
                             ':numero'    => $numero,
                             ':descricao' => $descricao,
@@ -197,7 +219,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                 } else {
                     $valLinha = ($numero !== '' ? $numero . ' - ' : '') . $descricao;
-                    $stmt = $pdo->prepare("UPDATE linha SET linha = :linha, ativo = :ativo WHERE idLinha = :id");
+                    $stmt = $pdo->prepare("UPDATE cb_linha SET linha = :linha, ativo = :ativo WHERE idLinha = :id");
                     $stmt->execute([':linha' => $valLinha, ':ativo' => $ativo, ':id' => $idLinha]);
                 }
                 $mensagemSucesso = "Linha ID #$idLinha atualizada com sucesso!";
@@ -205,9 +227,176 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'delete_linha') {
             $idLinha = (int)$_POST['idLinha'];
             if ($idLinha > 0) {
-                $stmt = $pdo->prepare("DELETE FROM linha WHERE idLinha = :id");
+                $stmt = $pdo->prepare("DELETE FROM cb_linha WHERE idLinha = :id");
                 $stmt->execute([':id' => $idLinha]);
                 $mensagemSucesso = "Linha ID #$idLinha removida com sucesso!";
+            }
+        } elseif ($action === 'import_csv_linhas') {
+            $file = isset($_FILES['csv_file']) ? $_FILES['csv_file'] : null;
+            $delimChoice = isset($_POST['delimiter']) ? $_POST['delimiter'] : 'auto';
+
+            if (!$file || $file['error'] !== UPLOAD_ERR_OK || empty($file['tmp_name'])) {
+                $mensagemErro = "Por favor, selecione um arquivo CSV válido para carregar.";
+            } else {
+                $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+                if ($ext !== 'csv' && $ext !== 'txt') {
+                    $mensagemErro = "O arquivo enviado deve ter extensão .csv";
+                } else {
+                    $delimiter = ';';
+                    if ($delimChoice === 'auto') {
+                        $delimiter = $detectCsvDelimiter($file['tmp_name']);
+                    } elseif ($delimChoice === 'tab' || $delimChoice === "\t") {
+                        $delimiter = "\t";
+                    } elseif (in_array($delimChoice, [';', ',', '|'])) {
+                        $delimiter = $delimChoice;
+                    }
+
+                    $rawContent = file_get_contents($file['tmp_name']);
+                    $rawContent = preg_replace('/^\xEF\xBB\xBF/', '', $rawContent);
+                    if (!mb_check_encoding($rawContent, 'UTF-8')) {
+                        $rawContent = mb_convert_encoding($rawContent, 'UTF-8', 'ISO-8859-1, WINDOWS-1252, ASCII');
+                    }
+
+                    $stream = fopen('php://memory', 'r+');
+                    fwrite($stream, $rawContent);
+                    rewind($stream);
+
+                    $existingDbNumbers = [];
+                    $stmtDbN = $pdo->query("SELECT numero FROM cb_linha WHERE numero IS NOT NULL AND numero != ''");
+                    while ($rowN = $stmtDbN->fetch(PDO::FETCH_ASSOC)) {
+                        $c = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string)$rowN['numero'])));
+                        if ($c !== '') $existingDbNumbers[$c] = true;
+                    }
+
+                    $firstRow = fgetcsv($stream, 0, $delimiter);
+                    if ($firstRow === false || empty($firstRow)) {
+                        $mensagemErro = "O arquivo CSV selecionado está vazio.";
+                    } else {
+                        $colMap = [];
+                        $isHeader = false;
+                        foreach ($firstRow as $idx => $cell) {
+                            $cleanCell = strtolower(trim(preg_replace('/[^a-zA-Z0-9]/', '', iconv('UTF-8', 'ASCII//TRANSLIT', (string)$cell))));
+                            if (in_array($cleanCell, ['numero', 'num', 'codlinha', 'nlinha', 'numlinha', 'numerodalinha'])) {
+                                $colMap['numero'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['descricao', 'desc', 'nomelinha', 'nome', 'linha', 'itinerario', 'descricaodalinha'])) {
+                                $colMap['descricao'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['ativo', 'status', 'situacao'])) {
+                                $colMap['ativo'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['id', 'idlinha', 'id_linha', 'codigo', 'cod'])) {
+                                $colMap['id'] = $idx;
+                                $isHeader = true;
+                            }
+                        }
+
+                        $dataRows = [];
+                        if (!$isHeader) {
+                            $dataRows[] = $firstRow;
+                            if (count($firstRow) >= 3 && is_numeric($firstRow[0]) && strlen(trim($firstRow[0])) <= 4 && !preg_match('/^[0-9]{4}-[0-9]{2}$/', trim($firstRow[0]))) {
+                                $colMap = ['id' => 0, 'numero' => 1, 'descricao' => 2];
+                                if (isset($firstRow[3])) $colMap['ativo'] = 3;
+                            } else {
+                                $colMap = ['numero' => 0, 'descricao' => 1];
+                                if (isset($firstRow[2])) $colMap['ativo'] = 2;
+                            }
+                        } else {
+                            if (!isset($colMap['numero'])) {
+                                foreach ($firstRow as $idx => $v) {
+                                    if (!isset($colMap['id']) || $idx !== $colMap['id']) {
+                                        $colMap['numero'] = $idx;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!isset($colMap['descricao'])) {
+                                foreach ($firstRow as $idx => $v) {
+                                    if ((!isset($colMap['id']) || $idx !== $colMap['id']) && (!isset($colMap['numero']) || $idx !== $colMap['numero'])) {
+                                        $colMap['descricao'] = $idx;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        while (($row = fgetcsv($stream, 0, $delimiter)) !== false) {
+                            $dataRows[] = $row;
+                        }
+                        fclose($stream);
+
+                        $colsLinha = $getColsLinha();
+                        $hasLinhaCol = in_array('linha', $colsLinha);
+                        if ($hasLinhaCol) {
+                            $stmtInsert = $pdo->prepare("INSERT INTO cb_linha (numero, descricao, linha, ativo) VALUES (:numero, :descricao, :linha, :ativo)");
+                        } else {
+                            $stmtInsert = $pdo->prepare("INSERT INTO cb_linha (numero, descricao, ativo) VALUES (:numero, :descricao, :ativo)");
+                        }
+
+                        $inserted = 0;
+                        $ignoredDuplicates = 0;
+                        $ignoredInvalid = 0;
+                        $seenInCsv = [];
+
+                        foreach ($dataRows as $r) {
+                            if (empty($r) || (count($r) === 1 && trim((string)$r[0]) === '')) continue;
+
+                            $rawNum  = isset($colMap['numero'], $r[$colMap['numero']]) ? trim((string)$r[$colMap['numero']]) : '';
+                            $rawDesc = isset($colMap['descricao'], $r[$colMap['descricao']]) ? trim((string)$r[$colMap['descricao']]) : '';
+                            $rawAtv  = isset($colMap['ativo'], $r[$colMap['ativo']]) ? trim((string)$r[$colMap['ativo']]) : '1';
+
+                            $alnumNum = preg_replace('/[^A-Z0-9]/', '', strtoupper($rawNum));
+                            if ($alnumNum === '') {
+                                $ignoredInvalid++;
+                                continue;
+                            }
+
+                            $numeroFormatado = $formatNumeroLinha($rawNum);
+                            $alnumFormatado  = preg_replace('/[^A-Z0-9]/', '', strtoupper($numeroFormatado));
+
+                            if (isset($existingDbNumbers[$alnumNum]) || isset($existingDbNumbers[$alnumFormatado]) || isset($seenInCsv[$alnumNum]) || isset($seenInCsv[$alnumFormatado])) {
+                                $ignoredDuplicates++;
+                                continue;
+                            }
+
+                            $seenInCsv[$alnumNum] = true;
+                            $seenInCsv[$alnumFormatado] = true;
+
+                            $descricao = $formatDescricaoLinha($rawDesc);
+                            $ativo = in_array(strtolower($rawAtv), ['0', 'inativo', 'nao', 'não', 'n', 'false', 'f']) ? 0 : 1;
+
+                            if ($hasLinhaCol) {
+                                $stmtInsert->execute([
+                                    ':numero'    => $numeroFormatado,
+                                    ':descricao' => $descricao,
+                                    ':linha'     => ($descricao !== '' ? $descricao : $numeroFormatado),
+                                    ':ativo'     => $ativo
+                                ]);
+                            } else {
+                                $stmtInsert->execute([
+                                    ':numero'    => $numeroFormatado,
+                                    ':descricao' => $descricao,
+                                    ':ativo'     => $ativo
+                                ]);
+                            }
+                            $inserted++;
+                        }
+
+                        if ($inserted > 0) {
+                            $mensagemSucesso = "Importação de Linhas realizada com sucesso! $inserted novo(s) registro(s) adicionado(s)." .
+                                ($ignoredDuplicates > 0 ? " $ignoredDuplicates registro(s) repetido(s) foram ignorados." : "") .
+                                ($ignoredInvalid > 0 ? " $ignoredInvalid registro(s) com número inválido foram descartados." : "");
+                        } else {
+                            if ($ignoredDuplicates > 0) {
+                                $mensagemSucesso = "Nenhum novo registro adicionado: todas as $ignoredDuplicates linha(s) do arquivo já estão cadastradas no banco ou eram repetidas.";
+                            } elseif ($ignoredInvalid > 0) {
+                                $mensagemErro = "Nenhum registro adicionado: $ignoredInvalid linha(s) continham número inválido ou em branco.";
+                            } else {
+                                $mensagemErro = "Nenhuma linha válida encontrada no arquivo CSV.";
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -217,7 +406,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $regiao = trim($_POST['regiao']);
             $ativo  = isset($_POST['ativo']) ? (int)$_POST['ativo'] : 1;
             if ($local !== '' && $regiao !== '') {
-                $stmt = $pdo->prepare("INSERT INTO locais (local, regiao, ativo) VALUES (:local, :regiao, :ativo)");
+                $stmt = $pdo->prepare("INSERT INTO cb_locais (local, regiao, ativo) VALUES (:local, :regiao, :ativo)");
                 $stmt->execute([':local' => $local, ':regiao' => $regiao, ':ativo' => $ativo]);
                 $mensagemSucesso = "Local '$local' cadastrado com sucesso!";
             } else {
@@ -229,14 +418,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $regiao  = trim($_POST['regiao']);
             $ativo   = isset($_POST['ativo']) ? (int)$_POST['ativo'] : 1;
             if ($idLocal > 0 && $local !== '' && $regiao !== '') {
-                $stmt = $pdo->prepare("UPDATE locais SET local = :local, regiao = :regiao, ativo = :ativo WHERE idLocal = :id");
+                $stmt = $pdo->prepare("UPDATE cb_locais SET local = :local, regiao = :regiao, ativo = :ativo WHERE idLocal = :id");
                 $stmt->execute([':local' => $local, ':regiao' => $regiao, ':ativo' => $ativo, ':id' => $idLocal]);
                 $mensagemSucesso = "Local ID #$idLocal atualizado com sucesso!";
             }
         } elseif ($action === 'delete_local') {
             $idLocal = (int)$_POST['idLocal'];
             if ($idLocal > 0) {
-                $stmt = $pdo->prepare("DELETE FROM locais WHERE idLocal = :id");
+                $stmt = $pdo->prepare("DELETE FROM cb_locais WHERE idLocal = :id");
                 $stmt->execute([':id' => $idLocal]);
                 $mensagemSucesso = "Local ID #$idLocal removido com sucesso!";
             }
@@ -255,7 +444,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($nome !== '' && $login !== '' && $senha !== '' && $email !== '') {
                 $hashSenha = password_hash($senha, PASSWORD_DEFAULT);
                 $dataNow = date('Y-m-d H:i:s');
-                $stmt = $pdo->prepare("INSERT INTO usuarios (nome, login, senha, email, data, acesso, cargo, ativo) VALUES (:nome, :login, :senha, :email, :data, :acesso, :cargo, :ativo)");
+                $stmt = $pdo->prepare("INSERT INTO cb_usuarios (nome, login, senha, email, data, acesso, cargo, ativo) VALUES (:nome, :login, :senha, :email, :data, :acesso, :cargo, :ativo)");
                 $stmt->execute([
                     ':nome'   => $nome,
                     ':login'  => $login,
@@ -283,7 +472,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($idusuarios > 0 && $nome !== '' && $login !== '' && $email !== '') {
                 if (!empty($senha)) {
                     $hashSenha = password_hash($senha, PASSWORD_DEFAULT);
-                    $stmt = $pdo->prepare("UPDATE usuarios SET nome = :nome, login = :login, senha = :senha, email = :email, acesso = :acesso, cargo = :cargo, ativo = :ativo WHERE idusuarios = :id");
+                    $stmt = $pdo->prepare("UPDATE cb_usuarios SET nome = :nome, login = :login, senha = :senha, email = :email, acesso = :acesso, cargo = :cargo, ativo = :ativo WHERE idusuarios = :id");
                     $stmt->execute([
                         ':nome'   => $nome,
                         ':login'  => $login,
@@ -295,7 +484,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':id'     => $idusuarios
                     ]);
                 } else {
-                    $stmt = $pdo->prepare("UPDATE usuarios SET nome = :nome, login = :login, email = :email, acesso = :acesso, cargo = :cargo, ativo = :ativo WHERE idusuarios = :id");
+                    $stmt = $pdo->prepare("UPDATE cb_usuarios SET nome = :nome, login = :login, email = :email, acesso = :acesso, cargo = :cargo, ativo = :ativo WHERE idusuarios = :id");
                     $stmt->execute([
                         ':nome'   => $nome,
                         ':login'  => $login,
@@ -311,7 +500,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'delete_usuario') {
             $idusuarios = (int)$_POST['idusuarios'];
             if ($idusuarios > 0) {
-                $stmt = $pdo->prepare("DELETE FROM usuarios WHERE idusuarios = :id");
+                $stmt = $pdo->prepare("DELETE FROM cb_usuarios WHERE idusuarios = :id");
                 $stmt->execute([':id' => $idusuarios]);
                 $mensagemSucesso = "Usuário ID #$idusuarios removido com sucesso!";
             }
@@ -357,6 +546,160 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt = $pdo->prepare("DELETE FROM `$vTable` WHERE idVeiculo = :id");
                 $stmt->execute([':id' => $idVeiculo]);
                 $mensagemSucesso = "Veículo ID #$idVeiculo removido com sucesso!";
+            }
+        } elseif ($action === 'import_csv_veiculos') {
+            $file = isset($_FILES['csv_file']) ? $_FILES['csv_file'] : null;
+            $delimChoice = isset($_POST['delimiter']) ? $_POST['delimiter'] : 'auto';
+
+            if (!$file || $file['error'] !== UPLOAD_ERR_OK || empty($file['tmp_name'])) {
+                $mensagemErro = "Por favor, selecione um arquivo CSV válido para carregar.";
+            } else {
+                $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+                if ($ext !== 'csv' && $ext !== 'txt') {
+                    $mensagemErro = "O arquivo enviado deve ter extensão .csv";
+                } else {
+                    $delimiter = ';';
+                    if ($delimChoice === 'auto') {
+                        $delimiter = $detectCsvDelimiter($file['tmp_name']);
+                    } elseif ($delimChoice === 'tab' || $delimChoice === "\t") {
+                        $delimiter = "\t";
+                    } elseif (in_array($delimChoice, [';', ',', '|'])) {
+                        $delimiter = $delimChoice;
+                    }
+
+                    $rawContent = file_get_contents($file['tmp_name']);
+                    $rawContent = preg_replace('/^\xEF\xBB\xBF/', '', $rawContent);
+                    if (!mb_check_encoding($rawContent, 'UTF-8')) {
+                        $rawContent = mb_convert_encoding($rawContent, 'UTF-8', 'ISO-8859-1, WINDOWS-1252, ASCII');
+                    }
+
+                    $stream = fopen('php://memory', 'r+');
+                    fwrite($stream, $rawContent);
+                    rewind($stream);
+
+                    $vTable = $getRealTable('veiculo', 'veiculos');
+                    $existingDbPlacas = [];
+                    $stmtDbV = $pdo->query("SELECT placa, prefixo FROM `$vTable`");
+                    while ($rowV = $stmtDbV->fetch(PDO::FETCH_ASSOC)) {
+                        $cP = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string)$rowV['placa'])));
+                        $cPref = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string)$rowV['prefixo'])));
+                        if ($cP !== '') $existingDbPlacas[$cP] = true;
+                        if ($cPref !== '') $existingDbPlacas[$cPref] = true;
+                    }
+
+                    $firstRow = fgetcsv($stream, 0, $delimiter);
+                    if ($firstRow === false || empty($firstRow)) {
+                        $mensagemErro = "O arquivo CSV selecionado está vazio.";
+                    } else {
+                        $colMap = [];
+                        $isHeader = false;
+                        foreach ($firstRow as $idx => $cell) {
+                            $cleanCell = strtolower(trim(preg_replace('/[^a-zA-Z0-9]/', '', iconv('UTF-8', 'ASCII//TRANSLIT', (string)$cell))));
+                            if (in_array($cleanCell, ['placa', 'nomeplaca', 'placadoveiculo', 'placaveiculo', 'veiculo'])) {
+                                $colMap['placa'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['prefixo', 'carro', 'ordem', 'prefixoveiculo'])) {
+                                $colMap['prefixo'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['ativo', 'status', 'situacao'])) {
+                                $colMap['ativo'] = $idx;
+                                $isHeader = true;
+                            } elseif (in_array($cleanCell, ['id', 'idveiculo', 'id_veiculo', 'codigo', 'cod'])) {
+                                $colMap['id'] = $idx;
+                                $isHeader = true;
+                            }
+                        }
+
+                        $dataRows = [];
+                        if (!$isHeader) {
+                            $dataRows[] = $firstRow;
+                            if (count($firstRow) >= 3 && is_numeric($firstRow[0]) && strlen(trim($firstRow[0])) <= 4) {
+                                $colMap = ['id' => 0, 'placa' => 1, 'prefixo' => 2];
+                                if (isset($firstRow[3])) $colMap['ativo'] = 3;
+                            } else {
+                                $colMap = ['placa' => 0];
+                                if (isset($firstRow[1])) $colMap['prefixo'] = 1;
+                                if (isset($firstRow[2])) $colMap['ativo'] = 2;
+                            }
+                        } else {
+                            if (!isset($colMap['placa']) && isset($colMap['prefixo'])) {
+                                $colMap['placa'] = $colMap['prefixo'];
+                            } elseif (!isset($colMap['placa'])) {
+                                foreach ($firstRow as $idx => $v) {
+                                    if (!isset($colMap['id']) || $idx !== $colMap['id']) {
+                                        $colMap['placa'] = $idx;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        while (($row = fgetcsv($stream, 0, $delimiter)) !== false) {
+                            $dataRows[] = $row;
+                        }
+                        fclose($stream);
+
+                        $stmtInsert = $pdo->prepare("INSERT INTO `$vTable` (prefixo, placa, ativo) VALUES (:prefixo, :placa, :ativo)");
+
+                        $inserted = 0;
+                        $ignoredDuplicates = 0;
+                        $ignoredInvalid = 0;
+                        $seenInCsv = [];
+
+                        foreach ($dataRows as $r) {
+                            if (empty($r) || (count($r) === 1 && trim((string)$r[0]) === '')) continue;
+
+                            $rawPlaca   = isset($colMap['placa'], $r[$colMap['placa']]) ? trim((string)$r[$colMap['placa']]) : '';
+                            $rawPrefixo = isset($colMap['prefixo'], $r[$colMap['prefixo']]) ? trim((string)$r[$colMap['prefixo']]) : '';
+                            $rawAtv     = isset($colMap['ativo'], $r[$colMap['ativo']]) ? trim((string)$r[$colMap['ativo']]) : '1';
+
+                            if ($rawPlaca === '' && $rawPrefixo !== '') {
+                                $rawPlaca = $rawPrefixo;
+                            }
+
+                            $limpoPlaca = preg_replace('/[^A-Z0-9]/', '', strtoupper($rawPlaca));
+                            $formatoValido = (strlen($limpoPlaca) === 7 && preg_match('/^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/', $limpoPlaca));
+
+                            if (!$formatoValido) {
+                                $ignoredInvalid++;
+                                continue;
+                            }
+
+                            $placaFormatada = substr($limpoPlaca, 0, 3) . ' - ' . substr($limpoPlaca, 3, 1) . substr($limpoPlaca, 4, 1) . substr($limpoPlaca, 5, 2);
+
+                            if (isset($existingDbPlacas[$limpoPlaca]) || isset($seenInCsv[$limpoPlaca])) {
+                                $ignoredDuplicates++;
+                                continue;
+                            }
+
+                            $seenInCsv[$limpoPlaca] = true;
+
+                            $prefixo = ($rawPrefixo !== '') ? $rawPrefixo : $placaFormatada;
+                            $ativo = in_array(strtolower($rawAtv), ['0', 'inativo', 'nao', 'não', 'n', 'false', 'f']) ? 0 : 1;
+
+                            $stmtInsert->execute([
+                                ':prefixo' => $prefixo,
+                                ':placa'   => $placaFormatada,
+                                ':ativo'   => $ativo
+                            ]);
+                            $inserted++;
+                        }
+
+                        if ($inserted > 0) {
+                            $mensagemSucesso = "Importação de Veículos realizada com sucesso! $inserted novo(s) registro(s) adicionado(s)." .
+                                ($ignoredDuplicates > 0 ? " $ignoredDuplicates registro(s) repetido(s) foram ignorados." : "") .
+                                ($ignoredInvalid > 0 ? " $ignoredInvalid veículo(s) descartado(s) por placa fora do formato (ex: AAA - 9X99)." : "");
+                        } else {
+                            if ($ignoredDuplicates > 0) {
+                                $mensagemSucesso = "Nenhum novo registro adicionado: todas as $ignoredDuplicates placa(s) do arquivo já estão cadastradas no banco ou eram repetidas.";
+                            } elseif ($ignoredInvalid > 0) {
+                                $mensagemErro = "Nenhum veículo adicionado: $ignoredInvalid linha(s) continham placa fora do padrão exigido (AAA - 9X99).";
+                            } else {
+                                $mensagemErro = "Nenhum registro válido encontrado no arquivo CSV.";
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -591,8 +934,8 @@ $veicTable  = $getRealTable('veiculo', 'veiculos');
 $linhaTable = $getRealTable('linha', 'linhas');
 
 $linhas     = $safeFetchAll($linhaTable, 'idLinha');
-$locais     = $safeFetchAll('locais', 'idLocal');
-$usuarios   = $safeFetchAll('usuarios', 'idusuarios');
+$locais     = $safeFetchAll('cb_locais', 'idLocal');
+$usuarios   = $safeFetchAll('cb_usuarios', 'idusuarios');
 $veiculos   = $safeFetchAll($veicTable, 'idVeiculo');
 $empresas   = $safeFetchAll($empTable, 'idEmpresa');
 $sistemas   = $safeFetchAll($sysTable, 'idSistema');
@@ -878,6 +1221,31 @@ foreach ($sistemas as $s) {
         body.admin-body .btn-add-action:hover {
             background: linear-gradient(135deg, #002D5E 0%, #004385 100%) !important;
             transform: translateY(-1px) !important;
+        }
+
+        body.admin-body .btn-import-action {
+            background: #ffffff !important;
+            color: #0054A6 !important;
+            border: 1.5px solid #0054A6 !important;
+            border-radius: 10px !important;
+            padding: 9px 16px !important;
+            font-weight: 600 !important;
+            font-size: 0.9rem !important;
+            cursor: pointer !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 8px !important;
+            text-transform: none !important;
+            letter-spacing: normal !important;
+            transition: all 0.2s ease !important;
+        }
+
+        body.admin-body .btn-import-action:hover {
+            background: #f0f7ff !important;
+            border-color: #003B7A !important;
+            color: #003B7A !important;
+            transform: translateY(-1px) !important;
+            box-shadow: 0 4px 10px rgba(0, 84, 166, 0.12) !important;
         }
 
         @media (max-width: 768px) {
@@ -1308,6 +1676,112 @@ foreach ($sistemas as $s) {
             document.getElementById('modal-sistema-title').innerText = 'Editar Sistema';
             openModal('modal-sistema');
         }
+
+        // ==========================================
+        // CARREGAMENTO DE DADOS VIA CSV
+        // ==========================================
+        var currentImportType = 'linhas';
+
+        function openImportCsvModal(type) {
+            currentImportType = type;
+            var fileInput = document.getElementById('import-csv-file');
+            if (fileInput) fileInput.value = '';
+            var delimSelect = document.getElementById('import-csv-delimiter');
+            if (delimSelect) delimSelect.value = 'auto';
+
+            if (type === 'linhas') {
+                document.getElementById('import-csv-action').value = 'import_csv_linhas';
+                document.getElementById('import-csv-active-tab').value = 'tab-linhas';
+                document.getElementById('modal-import-csv-title').innerText = 'Carregar Linhas via CSV';
+                document.getElementById('import-csv-instructions').innerHTML = 
+                    '<div style="font-weight: 700; color: #0f172a; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="16" height="16" style="color: #0054A6;"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>' +
+                    'Estrutura Esperada do Arquivo CSV:</div>' +
+                    '<ul style="margin: 0; padding-left: 18px; line-height: 1.6;">' +
+                    '<li><strong>Colunas recomendadas:</strong> <code>numero</code> e <code>descricao</code> (opcional: <code>ativo</code>).</li>' +
+                    '<li><strong>Formato do número:</strong> <code>XXXX-XX</code> (ex: <code>0101-00</code>).</li>' +
+                    '<li><strong>Sem coluna de ID:</strong> Não envie ID (o banco adiciona o autoincrement automaticamente; caso presente, ele é descartado).</li>' +
+                    '<li><strong>Tratamento de duplicados:</strong> Números de linha já cadastrados ou repetidos no arquivo serão <strong>ignorados automaticamente</strong>, cadastrando normalmente todo o restante.</li>' +
+                    '</ul>';
+            } else {
+                document.getElementById('import-csv-action').value = 'import_csv_veiculos';
+                document.getElementById('import-csv-active-tab').value = 'tab-veiculos';
+                document.getElementById('modal-import-csv-title').innerText = 'Carregar Veículos via CSV';
+                document.getElementById('import-csv-instructions').innerHTML = 
+                    '<div style="font-weight: 700; color: #0f172a; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="16" height="16" style="color: #0054A6;"><path stroke-linecap="round" stroke-linejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" /></svg>' +
+                    'Estrutura Esperada do Arquivo CSV:</div>' +
+                    '<ul style="margin: 0; padding-left: 18px; line-height: 1.6;">' +
+                    '<li><strong>Colunas recomendadas:</strong> <code>placa</code> e <code>prefixo</code> (opcional: <code>ativo</code>).</li>' +
+                    '<li><strong>Formato da placa:</strong> <code>AAA - 9X99</code> ou <code>AAA9X99</code> (padrão Mercosul ou cinza, ex: <code>ABC - 1234</code> ou <code>ABC - 1D23</code>).</li>' +
+                    '<li><strong>Sem coluna de ID:</strong> Não envie ID (o banco adiciona o autoincrement automaticamente; caso presente, ele é descartado).</li>' +
+                    '<li><strong>Tratamento de duplicados:</strong> Veículos com placas já cadastradas ou repetidas no arquivo serão <strong>ignorados automaticamente</strong>, cadastrando normalmente todo o restante.</li>' +
+                    '</ul>';
+            }
+            openModal('modal-import-csv');
+        }
+
+        function promptConfirmImportCsv() {
+            var fileInput = document.getElementById('import-csv-file');
+            if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+                alert('Por favor, selecione um arquivo CSV para continuar.');
+                return;
+            }
+            var file = fileInput.files[0];
+            var delimSelect = document.getElementById('import-csv-delimiter');
+            var delimText = delimSelect ? delimSelect.options[delimSelect.selectedIndex].text : 'Automático';
+            var tipoStr = (currentImportType === 'linhas') ? 'Linhas' : 'Veículos';
+            var campoDup = (currentImportType === 'linhas') ? 'número da linha' : 'placa do veículo';
+
+            var sizeKb = Math.max(1, Math.round(file.size / 1024));
+            var confirmMsg = 'Você está prestes a carregar os dados de <strong>' + escapeHtml(file.name) + '</strong> (' + sizeKb + ' KB) para a base de <strong>' + tipoStr + '</strong>.<br><br>' +
+                '• <strong>Separador:</strong> ' + escapeHtml(delimText) + '<br>' +
+                '• <strong>ID:</strong> O banco gerará os identificadores autoincrement automaticamente.<br>' +
+                '• <strong>Duplicidades:</strong> Registros já existentes por <em>' + campoDup + '</em> serão descartados sem interromper o restante dos dados.<br><br>' +
+                '<span style="color: #003B7A; font-weight: 600;">Deseja confirmar e iniciar a importação agora?</span>';
+
+            document.getElementById('confirm-import-text').innerHTML = confirmMsg;
+            openModal('modal-confirm-import');
+        }
+
+        function executeImportCsvSubmit() {
+            closeModal('modal-confirm-import');
+            closeModal('modal-import-csv');
+            var form = document.getElementById('form-import-csv');
+            if (form) form.submit();
+        }
+
+        function downloadTemplateCsv() {
+            var csvContent = '';
+            var fileName = '';
+            if (currentImportType === 'linhas') {
+                csvContent = "numero;descricao;ativo\r\n" +
+                             "0101-00;LAPA X GRAÇA;1\r\n" +
+                             "0202-00;BARRA X PITUBA;1\r\n" +
+                             "0303-00;CENTRO X ESTAÇÃO DA LAPA;1\r\n";
+                fileName = 'modelo_linhas_contaBuzu.csv';
+            } else {
+                csvContent = "placa;prefixo;ativo\r\n" +
+                             "ABC - 1234;1001;1\r\n" +
+                             "XYZ - 9D88;1002;1\r\n" +
+                             "KJH - 4567;1003;1\r\n";
+                fileName = 'modelo_veiculos_contaBuzu.csv';
+            }
+            var blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
+            var link = document.createElement("a");
+            var url = URL.createObjectURL(blob);
+            link.setAttribute("href", url);
+            link.setAttribute("download", fileName);
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(function() { URL.revokeObjectURL(url); }, 500);
+        }
+
+        function escapeHtml(text) {
+            var map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+            return (text || '').replace(/[&<>"']/g, function(m) { return map[m]; });
+        }
     </script>
 </head>
 <body class="admin-body" style="background-color: #f8fafc; color: #1e293b;">
@@ -1480,17 +1954,25 @@ foreach ($sistemas as $s) {
 
             <!-- ABA 1: LINHAS -->
             <div id="tab-linhas" class="tab-content">
-                <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between;">
+                <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h3 style="font-size: 1.25rem; font-weight: 700; color: #0f172a; margin-bottom: 2px;">Linhas Cadastradas</h3>
                         <p style="color: #64748b; font-size: 0.88rem;">Lista das linhas de ônibus e transporte ativas no sistema.</p>
                     </div>
-                    <button type="button" class="btn-add-action" onclick="openNewModalForActiveTab()">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" width="18" height="18">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                        </svg>
-                        Novo Registro
-                    </button>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <button type="button" class="btn-import-action" onclick="openImportCsvModal('linhas')">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="18" height="18">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />
+                            </svg>
+                            Carregar Dados
+                        </button>
+                        <button type="button" class="btn-add-action" onclick="openNewModalForActiveTab()">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" width="18" height="18">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                            </svg>
+                            Novo Registro
+                        </button>
+                    </div>
                 </div>
                 <div class="table-wrapper" style="overflow-x: auto; background: #ffffff; margin-bottom: 28px; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 4px 20px rgba(0,0,0,0.02);">
                     <table class="apps-table" style="width: 100%; border-collapse: collapse;">
@@ -1710,17 +2192,25 @@ foreach ($sistemas as $s) {
 
             <!-- ABA 4: VEÍCULOS -->
             <div id="tab-veiculos" class="tab-content" style="display: none;">
-                <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between;">
+                <div style="margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
                     <div>
                         <h3 style="font-size: 1.25rem; font-weight: 700; color: #0f172a; margin-bottom: 2px;">Veículos Cadastrados</h3>
                         <p style="color: #64748b; font-size: 0.88rem;">Frota de veículos e número de ordem registrado.</p>
                     </div>
-                    <button type="button" class="btn-add-action" onclick="openNewModalForActiveTab()">
-                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" width="18" height="18">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                        </svg>
-                        Novo Registro
-                    </button>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <button type="button" class="btn-import-action" onclick="openImportCsvModal('veiculos')">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="18" height="18">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />
+                            </svg>
+                            Carregar Dados
+                        </button>
+                        <button type="button" class="btn-add-action" onclick="openNewModalForActiveTab()">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" width="18" height="18">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                            </svg>
+                            Novo Registro
+                        </button>
+                    </div>
                 </div>
                 <div class="table-wrapper" style="overflow-x: auto; background: #ffffff; margin-bottom: 28px; border: 1px solid #e2e8f0; border-radius: 14px; box-shadow: 0 4px 20px rgba(0,0,0,0.02);">
                     <table class="apps-table" style="width: 100%; border-collapse: collapse;">
@@ -2214,6 +2704,91 @@ foreach ($sistemas as $s) {
                     <button type="submit" class="btn btn-primary">Salvar Sistema</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- Modal Carregar Dados CSV -->
+    <div id="modal-import-csv" class="modal-backdrop">
+        <div class="modal-card-premium" style="max-width: 540px;">
+            <form id="form-import-csv" method="POST" enctype="multipart/form-data" onsubmit="event.preventDefault(); promptConfirmImportCsv();">
+                <input type="hidden" name="active_tab" id="import-csv-active-tab" class="input-active-tab" value="<?php echo htmlspecialchars($activeTab); ?>">
+                <input type="hidden" name="action" id="import-csv-action" value="import_csv_linhas">
+                
+                <div class="modal-header-premium">
+                    <div class="modal-header-title">
+                        <div class="modal-header-icon" style="background: #e0f2fe; color: #0284c7;">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="22" height="22">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m6.75 12-3-3m0 0-3 3m3-3v6m-1.5-15H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
+                            </svg>
+                        </div>
+                        <h3 id="modal-import-csv-title">Carregar Dados via CSV</h3>
+                    </div>
+                    <button type="button" class="modal-close-btn" onclick="closeModal('modal-import-csv')">&times;</button>
+                </div>
+                
+                <div class="modal-body-premium">
+                    <div id="import-csv-instructions" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; margin-bottom: 18px; font-size: 0.88rem; color: #334155; line-height: 1.5;">
+                        <!-- Conteúdo dinâmico via JS -->
+                    </div>
+
+                    <div class="form-group">
+                        <label for="import-csv-file" class="form-label">Arquivo CSV <span style="color: #e11d48;">*</span></label>
+                        <input type="file" name="csv_file" id="import-csv-file" class="form-control" accept=".csv, text/csv, text/plain, .txt" required style="padding: 10px 14px;">
+                        <small style="color: #64748b; font-size: 0.78rem; display: block; margin-top: 4px;">Formatos aceitos: .csv (codificação UTF-8 ou ANSI/Windows-1252)</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="import-csv-delimiter" class="form-label">Separador de Colunas</label>
+                        <select name="delimiter" id="import-csv-delimiter" class="form-control">
+                            <option value="auto" selected>Detectar automaticamente (Recomendado)</option>
+                            <option value=";">Ponto e vírgula (;)</option>
+                            <option value=",">Vírgula (,)</option>
+                            <option value="tab">Tabulação (Tab)</option>
+                            <option value="|">Barra vertical (Pipe |)</option>
+                        </select>
+                        <small style="color: #64748b; font-size: 0.78rem; display: block; margin-top: 4px;">Padrão do Excel no Brasil geralmente usa ponto e vírgula (;).</small>
+                    </div>
+
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #e2e8f0; display: flex; align-items: center; justify-content: space-between;">
+                        <span style="font-size: 0.82rem; color: #64748b;">Precisa de um modelo pronto?</span>
+                        <button type="button" onclick="downloadTemplateCsv()" style="background: none; border: none; color: #0054A6; font-size: 0.84rem; font-weight: 600; cursor: pointer; text-decoration: underline; display: inline-flex; align-items: center; gap: 4px;">
+                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="14" height="14">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                            </svg>
+                            Baixar Modelo CSV
+                        </button>
+                    </div>
+                </div>
+
+                <div class="modal-footer-premium">
+                    <button type="button" class="btn btn-secondary" onclick="closeModal('modal-import-csv')">Cancelar</button>
+                    <button type="submit" class="btn btn-primary" style="display: inline-flex; align-items: center; gap: 6px;">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="16" height="16">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />
+                        </svg>
+                        Carregar Dados
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal Pop-up de Confirmação -->
+    <div id="modal-confirm-import" class="modal-backdrop" style="display: none; z-index: 10005;">
+        <div class="modal-card-premium" style="max-width: 490px; text-align: center; padding: 26px 24px;">
+            <div style="width: 58px; height: 58px; border-radius: 50%; background: #eff6ff; color: #0054A6; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; border: 4px solid #dbeafe;">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="28" height="28">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9.879 7.519c1.171-1.025 3.071-1.025 4.242 0 1.172 1.025 1.172 2.687 0 3.712-.203.179-.43.326-.67.442-.745.361-1.45.999-1.45 1.827v.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 5.25h.008v.008H12v-.008Z" />
+                </svg>
+            </div>
+            <h3 style="font-size: 1.25rem; font-weight: 700; color: #0f172a; margin-bottom: 8px;">Confirmar Carregamento de Dados?</h3>
+            <p id="confirm-import-text" style="color: #475569; font-size: 0.92rem; line-height: 1.55; margin-bottom: 22px;">
+                <!-- Preenchido dinamicamente via JS -->
+            </p>
+            <div style="display: flex; gap: 12px; justify-content: center;">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('modal-confirm-import')" style="padding: 10px 20px; font-weight: 600;">Voltar e Revisar</button>
+                <button type="button" class="btn btn-primary" onclick="executeImportCsvSubmit()" style="padding: 10px 22px; font-weight: 600; background: linear-gradient(135deg, #003B7A 0%, #0054A6 100%);">Sim, Confirmar e Carregar</button>
+            </div>
         </div>
     </div>
 
