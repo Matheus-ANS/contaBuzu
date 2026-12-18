@@ -438,7 +438,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $senha  = $_POST['senha'];
             $email  = trim($_POST['email']);
             $acesso = (int)$_POST['acesso'];
-            $cargo  = ($acesso === 1) ? 'Administrador' : (($acesso === 2) ? 'Gerente' : 'Pesquisador');
+            $cargoMap = [1 => 'Administrador', 2 => 'Coordenador', 3 => 'Visualizador', 4 => 'Supervisor'];
+            $cargo  = $cargoMap[$acesso] ?? 'Pesquisador';
             $ativo  = isset($_POST['ativo']) ? (int)$_POST['ativo'] : 1;
             
             if ($nome !== '' && $login !== '' && $senha !== '' && $email !== '') {
@@ -465,7 +466,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $login      = trim($_POST['login']);
             $email      = trim($_POST['email']);
             $acesso     = (int)$_POST['acesso'];
-            $cargo  = ($acesso === 1) ? 'Administrador' : (($acesso === 2) ? 'Gerente' : 'Pesquisador');
+            $cargoMap   = [1 => 'Administrador', 2 => 'Coordenador', 3 => 'Visualizador', 4 => 'Supervisor'];
+            $cargo      = $cargoMap[$acesso] ?? 'Pesquisador';
             $ativo      = isset($_POST['ativo']) ? (int)$_POST['ativo'] : 1;
             $senha      = $_POST['senha'];
 
@@ -2146,8 +2148,12 @@ foreach ($sistemas as $s) {
                                             $userCargo = isset($row['cargo']) && !empty($row['cargo']) ? $row['cargo'] : '';
                                             if ($row['acesso'] == 1 || strcasecmp($userCargo, 'administrador') === 0): ?>
                                                 <span class="badge-admin">Administrador</span>
-                                            <?php elseif ($row['acesso'] == 2 || strcasecmp($userCargo, 'gerente') === 0): ?>
-                                                <span class="badge-manager" style="background: #e0e7ff; color: #4338ca; border: 1px solid #c7d2fe; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">Gerente</span>
+                                            <?php elseif ($row['acesso'] == 2 || strcasecmp($userCargo, 'coordenador') === 0 || strcasecmp($userCargo, 'gerente') === 0): ?>
+                                                <span class="badge-manager" style="background: #e0e7ff; color: #4338ca; border: 1px solid #c7d2fe; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">Coordenador</span>
+                                            <?php elseif ($row['acesso'] == 3 || strcasecmp($userCargo, 'visualizador') === 0 || strcasecmp($userCargo, 'observador') === 0): ?>
+                                                <span class="badge-observer" style="background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">Visualizador</span>
+                                            <?php elseif ($row['acesso'] == 4 || strcasecmp($userCargo, 'supervisor') === 0): ?>
+                                                <span class="badge-supervisor" style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">Supervisor</span>
                                             <?php else: ?>
                                                 <span class="badge-user">Usuário Padrão</span>
                                             <?php endif; ?>
@@ -2555,7 +2561,9 @@ foreach ($sistemas as $s) {
                         <label for="usuario-acesso" class="form-label">Nível de Acesso / Cargo</label>
                         <select name="acesso" id="usuario-acesso" class="form-control">
                             <option value="0">Usuário Padrão (Pesquisador)</option>
-                            <option value="2">Gerente</option>
+                            <option value="2">Coordenador</option>
+                            <option value="3">Visualizador (Somente Dashboard)</option>
+                            <option value="4">Supervisor (Dashboard da Pesquisa + Observações)</option>
                             <option value="1">Administrador</option>
                         </select>
                     </div>

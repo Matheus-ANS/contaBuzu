@@ -33,7 +33,7 @@ try {
 } catch (\Exception $e) {}
 
 $isAdmin = ($loggedAcesso === 1) || (strcasecmp($loggedCargo, 'administrador') === 0) || (strcasecmp($loggedCargo, 'admin') === 0);
-$isGerente = ($loggedAcesso === 2) || (strcasecmp($loggedCargo, 'gerente') === 0) || (strcasecmp($loggedCargo, 'supervisor') === 0);
+$isGerente = ($loggedAcesso === 2) || (strcasecmp($loggedCargo, 'coordenador') === 0) || (strcasecmp($loggedCargo, 'gerente') === 0);
 
 if (!$isAdmin && !$isGerente) {
     header('Location: index.php');
@@ -253,7 +253,7 @@ $activeTab = $_GET['tab'] ?? 'pesquisas';
                                     <tr>
                                         <td>
                                             <strong style="color: #0f172a; font-size: 0.92rem;"><?php echo htmlspecialchars($p['nome']); ?></strong>
-                                            <div style="font-size: 0.74rem; color: #94a3b8;">ID #<?php echo $p['idPesquisa']; ?> | Gerente: <?php echo htmlspecialchars($p['gerenteNome']); ?></div>
+                                            <div style="font-size: 0.74rem; color: #94a3b8;">ID #<?php echo $p['idPesquisa']; ?> | Coordenador: <?php echo htmlspecialchars($p['gerenteNome']); ?></div>
                                         </td>
                                         <td>
                                             <span class="badge badge-blue"><?php echo strtoupper(htmlspecialchars($p['tipoTransporte'] ?? 'STCO')); ?></span>
@@ -310,7 +310,12 @@ $activeTab = $_GET['tab'] ?? 'pesquisas';
                                                 <span class="badge badge-gray">Concluída</span>
                                             <?php endif; ?>
                                         </td>
-                                        <td style="text-align: center;">
+                                        <td style="text-align: center; white-space: nowrap;">
+                                            <?php if ($isAdmin || (int)$p['idGerente'] === $usuarioId): ?>
+                                                <a href="index.php?tab=historico&editar_vinculos=<?php echo (int)$p['idPesquisa']; ?>" style="display: inline-block; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 5px 10px; border-radius: 6px; font-weight: 700; font-size: 0.76rem; text-decoration: none; margin-right: 4px;" title="Editar pesquisadores, supervisores e visualizadores vinculados">
+                                                    👥 Vínculos
+                                                </a>
+                                            <?php endif; ?>
                                             <?php if ($p['status'] === 'em_andamento' && ($isAdmin || (int)$p['idGerente'] === $usuarioId)): ?>
                                                 <form method="POST" action="painel_pesquisas.php" onsubmit="return confirm('Deseja realmente ENCERRAR esta pesquisa para todos os pesquisadores?');" style="display: inline-block;">
                                                     <input type="hidden" name="action" value="finalizar_pesquisa_gerente">

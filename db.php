@@ -434,6 +434,32 @@ try {
             KEY idx_pu_usuario (idUsuario)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
+        $pdo->exec("CREATE TABLE IF NOT EXISTS cb_pesquisa_supervisores (
+            idPesquisa INT NOT NULL,
+            idUsuario INT NOT NULL,
+            PRIMARY KEY (idPesquisa, idUsuario),
+            KEY idx_psup_usuario (idUsuario)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        $pdo->exec("CREATE TABLE IF NOT EXISTS cb_pesquisa_visualizadores (
+            idPesquisa INT NOT NULL,
+            idUsuario INT NOT NULL,
+            PRIMARY KEY (idPesquisa, idUsuario),
+            KEY idx_pvis_usuario (idUsuario)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        try {
+            $pdo->exec("UPDATE cb_usuarios SET cargo = 'Visualizador' WHERE acesso = 3 OR LOWER(COALESCE(cargo, '')) = 'observador'");
+            $pdo->exec("UPDATE cb_usuarios SET cargo = 'Coordenador' WHERE acesso = 2 OR LOWER(COALESCE(cargo, '')) = 'gerente'");
+        } catch (\Exception $exRenVis) {}
+
+        try {
+            $chkModoCont = $pdo->query("SHOW COLUMNS FROM cb_pesquisa LIKE 'modoContagem'");
+            if (!$chkModoCont || count($chkModoCont->fetchAll()) === 0) {
+                $pdo->exec("ALTER TABLE cb_pesquisa ADD COLUMN modoContagem VARCHAR(20) NOT NULL DEFAULT 'livre'");
+            }
+        } catch (\Exception $exModoCont) {}
+
         $pdo->exec("CREATE TABLE IF NOT EXISTS cb_pesquisa_veiculos (
             idPesquisa INT NOT NULL,
             idVeiculo INT NOT NULL,
@@ -508,6 +534,45 @@ try {
             $pdo->exec("ALTER TABLE cb_contagem ADD COLUMN idPesquisaPesquisador INT NULL AFTER idContagem");
             try { $pdo->exec("ALTER TABLE cb_contagem ADD KEY idx_cont_pp (idPesquisaPesquisador)"); } catch (\Exception $exIdxC) {}
         }
+
+        // Colunas de solicitação de correção estruturada em cb_contagem + tabela cb_observacoes_gerais
+        if (is_array($colsCNow)) {
+            if (!in_array('obs_tipo_erro', $colsCNow)) {
+                try { $pdo->exec("ALTER TABLE cb_contagem ADD COLUMN obs_tipo_erro VARCHAR(30) NULL"); } catch (\Exception $e) {}
+            }
+            if (!in_array('obs_novo_id_veiculo', $colsCNow)) {
+                try { $pdo->exec("ALTER TABLE cb_contagem ADD COLUMN obs_novo_id_veiculo INT NULL"); } catch (\Exception $e) {}
+            }
+            if (!in_array('obs_nova_quantidade', $colsCNow)) {
+                try { $pdo->exec("ALTER TABLE cb_contagem ADD COLUMN obs_nova_quantidade INT NULL"); } catch (\Exception $e) {}
+            }
+            if (!in_array('obs_status', $colsCNow)) {
+                try { $pdo->exec("ALTER TABLE cb_contagem ADD COLUMN obs_status VARCHAR(20) NULL"); } catch (\Exception $e) {}
+            }
+        }
+
+        $pdo->exec("CREATE TABLE IF NOT EXISTS cb_observacoes_gerais (
+            idObsGeral INT AUTO_INCREMENT PRIMARY KEY,
+            idPesquisa INT NOT NULL,
+            idPesquisaPesquisador INT NULL,
+            idUsuario INT NOT NULL,
+            idLinha INT NULL,
+            idLocal INT NULL,
+            idVeiculo INT NULL,
+            horaPassagem VARCHAR(16) NOT NULL,
+            quantidade INT NOT NULL DEFAULT 0,
+            viagem VARCHAR(20) NULL,
+            tipoOperacao VARCHAR(30) NULL,
+            tipoContagem VARCHAR(30) NULL,
+            justificativa TEXT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pendente',
+            idSuperiorDecisao INT NULL,
+            dataCriacao DATETIME NULL,
+            dataDecisao DATETIME NULL,
+            KEY idx_og_pesq (idPesquisa),
+            KEY idx_og_status (status),
+            KEY idx_og_usu (idUsuario)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
         // Migrar registros de cb_contagem que ainda possuem colunas antigas e não têm idPesquisaPesquisador
         $colsCAfterAdd = $pdo->query("SHOW COLUMNS FROM cb_contagem")->fetchAll(PDO::FETCH_COLUMN);

@@ -57,9 +57,13 @@ $loggedAcesso = isset($_SESSION['acesso']) ? (int)$_SESSION['acesso'] : 0;
 $loggedCargo  = isset($_SESSION['cargo']) ? trim((string)$_SESSION['cargo']) : '';
 
 // Definição de permissões e papéis
-$isAdmin   = ($loggedAcesso === 1) || (strcasecmp($loggedCargo, 'administrador') === 0) || (strcasecmp($loggedCargo, 'admin') === 0);
-$isGerente = ($loggedAcesso === 2) || (strcasecmp($loggedCargo, 'gerente') === 0) || (strcasecmp($loggedCargo, 'supervisor') === 0);
-$canViewAllContagens = ($isAdmin || $isGerente);
+$isAdmin             = ($loggedAcesso === 1) || (strcasecmp($loggedCargo, 'administrador') === 0) || (strcasecmp($loggedCargo, 'admin') === 0);
+$isGerente           = ($loggedAcesso === 2) || (strcasecmp($loggedCargo, 'coordenador') === 0) || (strcasecmp($loggedCargo, 'gerente') === 0);
+$isVisualizador      = ($loggedAcesso === 3) || (strcasecmp($loggedCargo, 'visualizador') === 0) || (strcasecmp($loggedCargo, 'observador') === 0);
+$isSupervisor        = ($loggedAcesso === 4) || (strcasecmp($loggedCargo, 'supervisor') === 0);
+$isPesquisador       = (!$isAdmin && !$isGerente && !$isVisualizador && !$isSupervisor);
+$canSeeDashboardOnly = ($isAdmin || $isVisualizador || $isSupervisor);
+$canViewAllContagens = ($isAdmin || $isGerente || $isVisualizador || $isSupervisor);
 
 // Inicial da foto / avatar
 $nameParts = explode(' ', trim((string)$loggedNome));
@@ -224,7 +228,7 @@ if (isset($_GET['login']) && $_GET['login'] === 'success') {
 // ==========================================
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['ajax_pesquisa_registros']) && $_GET['ajax_pesquisa_registros'] == '1') {
     header('Content-Type: application/json; charset=utf-8');
-    if (!$isAdmin && !$isGerente) {
+    if (!$isAdmin && !$isGerente && !$isVisualizador && !$isSupervisor) {
         http_response_code(403);
         echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
         exit;
@@ -252,6 +256,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['ajax_pesquisa_registros
             http_response_code(403);
             echo json_encode(['success' => false, 'message' => 'Você só pode visualizar registros de suas próprias pesquisas.']);
             exit;
+        }
+        if ($isVisualizador && !$isAdmin) {
+            $stmtChkVis = $pdo->prepare("SELECT 1 FROM cb_pesquisa_visualizadores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+            $stmtChkVis->execute([$idPesqReq, $usuarioId]);
+            if (!$stmtChkVis->fetchColumn()) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Você não está vinculado como visualizador desta pesquisa.']);
+                exit;
+            }
+        }
+        if ($isSupervisor && !$isAdmin && !$isVisualizador) {
+            $stmtChkSup = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+            $stmtChkSup->execute([$idPesqReq, $usuarioId]);
+            if (!$stmtChkSup->fetchColumn()) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Você não está vinculado como supervisor desta pesquisa.']);
+                exit;
+            }
         }
 
         $targetEmpTbl = 'cb_empresa';
@@ -421,11 +443,155 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['ajax_pesquisa_registros
 }
 
 // ==========================================
+// ENDPOINT AJAX: OBSERVAÇÕES GERAIS PENDENTES DE UMA PESQUISA
+// ==========================================
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['ajax_obs_gerais_pesquisa']) && $_GET['ajax_obs_gerais_pesquisa'] == '1') {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$isAdmin && !$isGerente && !$isSupervisor) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+        exit;
+    }
+    $idPesqReq = isset($_GET['idPesquisa']) ? (int)$_GET['idPesquisa'] : 0;
+    if ($idPesqReq <= 0) {
+        echo json_encode(['success' => false, 'message' => 'Pesquisa inválida.']);
+        exit;
+    }
+    try {
+        $stmtPChk = $pdo->prepare("SELECT idPesquisa, nome, idGerente FROM cb_pesquisa WHERE idPesquisa = ? LIMIT 1");
+        $stmtPChk->execute([$idPesqReq]);
+        $pChk = $stmtPChk->fetch(PDO::FETCH_ASSOC);
+        if (!$pChk) {
+            echo json_encode(['success' => false, 'message' => 'Pesquisa não encontrada.']);
+            exit;
+        }
+        if ($isGerente && !$isAdmin && (int)$pChk['idGerente'] !== (int)$usuarioId) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Sem permissão nesta pesquisa.']);
+            exit;
+        }
+        if ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+            $stmtSupChk = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+            $stmtSupChk->execute([$idPesqReq, $usuarioId]);
+            if (!$stmtSupChk->fetchColumn()) {
+                http_response_code(403);
+                echo json_encode(['success' => false, 'message' => 'Você não está vinculado a esta pesquisa.']);
+                exit;
+            }
+        }
+        $vTblOg = cbGetVeiculoTable($pdo);
+        $stmtOg = $pdo->prepare("
+            SELECT og.*,
+                   COALESCE(u.nome, u.login, CONCAT('Pesquisador #', og.idUsuario)) as pesquisadorNome,
+                   COALESCE(NULLIF(l.numero, ''), CONCAT('Linha #', og.idLinha)) as linhaNumero,
+                   COALESCE(l.descricao, l.linha, '') as linhaDescricao,
+                   COALESCE(loc.local, 'Não informado') as localNome,
+                   COALESCE(NULLIF(v.prefixo, 0), v.placa, 'S/ Veículo') as veiculoPrefixo
+            FROM cb_observacoes_gerais og
+            LEFT JOIN cb_usuarios u ON og.idUsuario = u.idusuarios
+            LEFT JOIN cb_linha l ON og.idLinha = l.idLinha
+            LEFT JOIN cb_locais loc ON og.idLocal = loc.idLocal
+            LEFT JOIN `$vTblOg` v ON og.idVeiculo = v.idVeiculo
+            WHERE og.idPesquisa = ? AND og.status = 'pendente'
+            ORDER BY og.idObsGeral DESC
+        ");
+        $stmtOg->execute([$idPesqReq]);
+        $rowsOg = $stmtOg->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rowsOg as &$rog) {
+            if (function_exists('formatarNumeroVeiculo') && $rog['veiculoPrefixo'] !== 'S/ Veículo') {
+                $rog['veiculoPrefixo'] = formatarNumeroVeiculo($rog['veiculoPrefixo']);
+            }
+        }
+        unset($rog);
+        echo json_encode(['success' => true, 'pesquisaNome' => $pChk['nome'], 'observacoes' => $rowsOg], JSON_UNESCAPED_UNICODE);
+    } catch (\Exception $ex) {
+        echo json_encode(['success' => false, 'message' => 'Erro: ' . $ex->getMessage()]);
+    }
+    exit;
+}
+
+// ==========================================
+// ENDPOINT AJAX: VÍNCULOS DE UMA PESQUISA (PESQUISADORES, SUPERVISORES, VISUALIZADORES)
+// ==========================================
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['ajax_vinculos_pesquisa']) && $_GET['ajax_vinculos_pesquisa'] == '1') {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$isAdmin && !$isGerente) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+        exit;
+    }
+    $idPesqV = isset($_GET['idPesquisa']) ? (int)$_GET['idPesquisa'] : 0;
+    if ($idPesqV <= 0) {
+        echo json_encode(['success' => false, 'message' => 'Pesquisa inválida.']);
+        exit;
+    }
+    try {
+        $stmtPChk = $pdo->prepare("SELECT idPesquisa, nome, idGerente, status FROM cb_pesquisa WHERE idPesquisa = ? LIMIT 1");
+        $stmtPChk->execute([$idPesqV]);
+        $pChk = $stmtPChk->fetch(PDO::FETCH_ASSOC);
+        if (!$pChk) {
+            echo json_encode(['success' => false, 'message' => 'Pesquisa não encontrada.']);
+            exit;
+        }
+        if ($isGerente && !$isAdmin && (int)$pChk['idGerente'] !== (int)$usuarioId) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Você só pode editar vínculos de suas próprias pesquisas.']);
+            exit;
+        }
+        $podeEditarPesqSup = ($isAdmin || (($pChk['status'] ?? '') === 'em_andamento'));
+        $stP = $pdo->prepare("SELECT idUsuario FROM cb_pesquisa_usuarios WHERE idPesquisa = ?");
+        $stP->execute([$idPesqV]);
+        $stS = $pdo->prepare("SELECT idUsuario FROM cb_pesquisa_supervisores WHERE idPesquisa = ?");
+        $stS->execute([$idPesqV]);
+        $stV = $pdo->prepare("SELECT idUsuario FROM cb_pesquisa_visualizadores WHERE idPesquisa = ?");
+        $stV->execute([$idPesqV]);
+        echo json_encode([
+            'success' => true,
+            'idPesquisa' => $idPesqV,
+            'pesquisaNome' => $pChk['nome'],
+            'pesquisaStatus' => $pChk['status'] ?? '',
+            'podeEditarPesqSup' => $podeEditarPesqSup,
+            'pesquisadores' => array_map('intval', $stP->fetchAll(PDO::FETCH_COLUMN)),
+            'supervisores' => array_map('intval', $stS->fetchAll(PDO::FETCH_COLUMN)),
+            'visualizadores' => array_map('intval', $stV->fetchAll(PDO::FETCH_COLUMN))
+        ], JSON_UNESCAPED_UNICODE);
+    } catch (\Exception $ex) {
+        echo json_encode(['success' => false, 'message' => 'Erro: ' . $ex->getMessage()]);
+    }
+    exit;
+}
+
+// ==========================================
 // PROCESSAMENTO DE AÇÕES (POST / AJAX)
 // ==========================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $isAjax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) == 'xmlhttprequest') || isset($_POST['ajax']);
     $action = isset($_POST['action']) ? trim($_POST['action']) : '';
+
+    $supervisorAllowedActions = ['admin_editar_registro_dashboard', 'decidir_observacao_registro', 'decidir_observacao_geral', 'criar_registro_superior'];
+    if ($isVisualizador || ($isSupervisor && !in_array($action, $supervisorAllowedActions, true))) {
+        if ($isAjax) {
+            echo json_encode(['success' => false, 'message' => 'Acesso negado: sua conta não tem permissão para realizar esta ação.']);
+            exit;
+        }
+        header('Location: index.php?tab=historico');
+        exit;
+    }
 
     try {
         // -------------------------------------------------------------
@@ -441,6 +607,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $nomePesquisa   = !empty($_POST['nome']) ? trim($_POST['nome']) : ('Pesquisa ' . date('d/m/Y H:i'));
                 $tipoTransporte = !empty($_POST['tipoTransporte']) ? trim($_POST['tipoTransporte']) : 'stco';
+                $modoContagem   = (isset($_POST['modoContagem']) && strtolower(trim((string)$_POST['modoContagem'])) === 'percentual') ? 'percentual' : 'livre';
                 $viagem         = !empty($_POST['viagem']) ? trim($_POST['viagem']) : null;
                 $linhasSel      = isset($_POST['linhas']) ? (array)$_POST['linhas'] : [];
                 $locaisSel      = isset($_POST['locais']) ? (array)$_POST['locais'] : [];
@@ -462,11 +629,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $stmtNewP = $pdo->prepare("
                     INSERT INTO cb_pesquisa 
-                        (nome, idGerente, idSistema, tipoTransporte, viagem, status, totalPassageiros, dataInicio) 
+                        (nome, idGerente, idSistema, tipoTransporte, viagem, modoContagem, status, totalPassageiros, dataInicio) 
                     VALUES 
-                        (?, ?, 5, ?, ?, 'em_andamento', 0, NOW())
+                        (?, ?, 5, ?, ?, ?, 'em_andamento', 0, NOW())
                 ");
-                $stmtNewP->execute([$nomePesquisa, $usuarioId, $tipoTransporte, $viagemEnum]);
+                $stmtNewP->execute([$nomePesquisa, $usuarioId, $tipoTransporte, $viagemEnum, $modoContagem]);
                 $novoIdPesquisa = (int)$pdo->lastInsertId();
 
                 if (!empty($linhasSel)) {
@@ -494,6 +661,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     foreach ($usuariosSel as $uId) {
                         $uId = (int)$uId;
                         if ($uId > 0) $stmtUsu->execute([$novoIdPesquisa, $uId]);
+                    }
+                }
+
+                $supervisoresSel = isset($_POST['supervisores']) && is_array($_POST['supervisores']) ? $_POST['supervisores'] : [];
+                if (!empty($supervisoresSel)) {
+                    $stmtSup = $pdo->prepare("
+                        INSERT IGNORE INTO cb_pesquisa_supervisores (idPesquisa, idUsuario)
+                        SELECT ?, idusuarios FROM cb_usuarios
+                        WHERE idusuarios = ? AND ativo = 1 AND (acesso = 4 OR LOWER(COALESCE(cargo, '')) = 'supervisor')
+                    ");
+                    foreach ($supervisoresSel as $sId) {
+                        $sId = (int)$sId;
+                        if ($sId > 0) $stmtSup->execute([$novoIdPesquisa, $sId]);
+                    }
+                }
+
+                $visualizadoresSel = isset($_POST['visualizadores']) && is_array($_POST['visualizadores']) ? $_POST['visualizadores'] : [];
+                if (!empty($visualizadoresSel)) {
+                    $stmtVis = $pdo->prepare("
+                        INSERT IGNORE INTO cb_pesquisa_visualizadores (idPesquisa, idUsuario)
+                        SELECT ?, idusuarios FROM cb_usuarios
+                        WHERE idusuarios = ? AND ativo = 1 AND (acesso = 3 OR LOWER(COALESCE(cargo, '')) IN ('visualizador', 'observador'))
+                    ");
+                    foreach ($visualizadoresSel as $vIdVis) {
+                        $vIdVis = (int)$vIdVis;
+                        if ($vIdVis > 0) $stmtVis->execute([$novoIdPesquisa, $vIdVis]);
                     }
                 }
 
@@ -796,6 +989,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!empty($pesqMestre['viagem'])) {
                     $sentido = $pesqMestre['viagem'];
                 }
+                if (!empty($pesqMestre['modoContagem']) && strtolower(trim((string)$pesqMestre['modoContagem'])) === 'percentual') {
+                    $tipoContagem = 'percentual';
+                }
 
                 $viagemEnum = (strcasecmp((string)($sentido ?? ''), 'Volta') === 0) ? 'Volta' : 'Ida';
                 $tipoContagemEnum = (stripos($tipoContagem, 'perc') !== false) ? 'Percentual' : 'Quantidade';
@@ -1053,7 +1249,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $idContagem  = (int)$_POST['idContagem'];
             $novaLinha   = !empty($_POST['novaLinha']) ? (int)$_POST['novaLinha'] : null;
             $novoVeiculo = !empty($_POST['novoVeiculo']) ? (int)$_POST['novoVeiculo'] : (!empty($_POST['idVeiculo']) ? (int)$_POST['idVeiculo'] : null);
-            $novoTurno   = !empty($_POST['novoTurno']) ? trim($_POST['novoTurno']) : null;
+            $novoTurno   = !empty($_POST['novoTurno']) ? trim($_POST['novoTurno']) : (!empty($_POST['turno']) ? trim($_POST['turno']) : null);
+            $novoTempo   = !empty($_POST['novoTempo']) ? trim($_POST['novoTempo']) : (!empty($_POST['condTempo']) ? trim($_POST['condTempo']) : null);
 
             if ($idContagem > 0) {
                 $cRow = cbObterSessaoUsuario($pdo, $usuarioId, $idContagem);
@@ -1063,15 +1260,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $oldLinha   = !empty($cRow['idLinha']) ? (int)$cRow['idLinha'] : null;
                     $oldVeiculo = !empty($cRow['idVeiculo']) ? (int)$cRow['idVeiculo'] : null;
                     $oldTurno   = !empty($cRow['turno']) ? (string)$cRow['turno'] : 'Matutino';
+                    $oldTempo   = !empty($cRow['condTempo']) ? (string)$cRow['condTempo'] : 'Bom';
 
                     if ($novaLinha === null) $novaLinha = $oldLinha;
                     if ($novoTurno === null) $novoTurno = $oldTurno;
+                    if ($novoTempo === null) $novoTempo = $oldTempo;
 
                     $mudouLinha   = ($novaLinha !== $oldLinha);
                     $mudouVeiculo = ($novoVeiculo !== null && $novoVeiculo !== $oldVeiculo);
                     $mudouTurno   = ($novoTurno !== $oldTurno);
+                    $mudouTempo   = ($novoTempo !== $oldTempo);
 
-                    if (!$mudouLinha && !$mudouVeiculo && !$mudouTurno) {
+                    if ($mudouLinha && $novaLinha > 0) {
+                        $idPesqSess = (int)($cRow['idPesquisa'] ?? $idContagem);
+                        $stmtChkPL = $pdo->prepare("SELECT COUNT(*) FROM cb_pesquisa_linhas WHERE idPesquisa = ?");
+                        $stmtChkPL->execute([$idPesqSess]);
+                        if ((int)$stmtChkPL->fetchColumn() > 0) {
+                            $stmtValPL = $pdo->prepare("SELECT 1 FROM cb_pesquisa_linhas WHERE idPesquisa = ? AND idLinha = ? LIMIT 1");
+                            $stmtValPL->execute([$idPesqSess, $novaLinha]);
+                            if (!$stmtValPL->fetchColumn()) {
+                                if ($isAjax) { echo json_encode(['success' => false, 'message' => 'A linha selecionada não pertence a esta pesquisa.']); exit; }
+                                throw new Exception('A linha selecionada não pertence a esta pesquisa.');
+                            }
+                        }
+                    }
+
+                    if (!$mudouLinha && !$mudouVeiculo && !$mudouTurno && !$mudouTempo) {
                         $apenasSelecionarVeic = ($novoVeiculo !== null && $novoVeiculo === $oldVeiculo && !isset($_POST['idLinha']) && !isset($_POST['novaLinha']) && !isset($_POST['turno']) && !isset($_POST['novoTurno']));
                         if ($apenasSelecionarVeic) {
                             $vTableSel = cbGetVeiculoTable($pdo);
@@ -1096,8 +1310,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                     } else {
                         $veiculoFinal = ($novoVeiculo !== null) ? $novoVeiculo : $oldVeiculo;
-                        $pdo->prepare("UPDATE cb_pesquisa_pesquisador SET idLinha = ?, idVeiculo = ?, turno = ? WHERE idPesquisaPesquisador = ?")
-                            ->execute([$novaLinha, $veiculoFinal, $novoTurno, $idPP]);
+                        $pdo->prepare("UPDATE cb_pesquisa_pesquisador SET idLinha = ?, idVeiculo = ?, turno = ?, condTempo = ? WHERE idPesquisaPesquisador = ?")
+                            ->execute([$novaLinha, $veiculoFinal, $novoTurno, $novoTempo, $idPP]);
 
                         if ($mudouVeiculo && $novoVeiculo > 0) {
                             $stmtChkVP = $pdo->prepare("SELECT idVeiculoPesquisado FROM cb_veiculoPesquisado WHERE idPesquisaPesquisador = ? AND idVeiculo = ? LIMIT 1");
@@ -1124,10 +1338,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 'message' => 'Dados da sessão atualizados com sucesso!',
                                 'linhaNumero' => $linhaInfo ? $linhaInfo['numero'] : '',
                                 'linhaDescricao' => $linhaInfo ? $linhaInfo['descricao'] : '',
+                                'linhaText' => $linhaInfo ? ($linhaInfo['numero'] ?: ('Linha #' . $novaLinha)) : '',
                                 'veiculoPrefixo' => $veicInfo ? $veicInfo['prefixo'] : '',
                                 'veiculoPlaca' => $veicInfo ? $veicInfo['placa'] : '',
                                 'veiculoText' => $veicText,
-                                'turno' => $novoTurno
+                                'turno' => $novoTurno,
+                                'turnoText' => $novoTurno,
+                                'condTempo' => $novoTempo
                             ]);
                             exit;
                         }
@@ -1487,11 +1704,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // -------------------------------------------------------------
-        // 12. SALVAR OBSERVAÇÃO EM REGISTRO DA SESSÃO ATIVA (AJAX)
+        // 12. SALVAR OBSERVAÇÃO ESTRUTURADA EM REGISTRO DA SESSÃO ATIVA (AJAX)
         // -------------------------------------------------------------
         elseif ($action === 'salvar_observacao_sessao') {
-            $idContagem = !empty($_POST['idContagem']) ? (int)$_POST['idContagem'] : 0;
-            $observacao = trim((string)($_POST['observacao'] ?? ''));
+            $idContagem      = !empty($_POST['idContagem']) ? (int)$_POST['idContagem'] : 0;
+            $tipoErro        = isset($_POST['tipoErro']) ? strtolower(trim((string)$_POST['tipoErro'])) : '';
+            $novoIdVeiculo   = !empty($_POST['novoIdVeiculo']) ? (int)$_POST['novoIdVeiculo'] : 0;
+            $novaQuantidade  = isset($_POST['novaQuantidade']) && $_POST['novaQuantidade'] !== '' ? (int)$_POST['novaQuantidade'] : null;
+            $observacaoExtra = trim((string)($_POST['observacao'] ?? ''));
 
             if ($idContagem <= 0) {
                 if ($isAjax) {
@@ -1509,19 +1729,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ");
                 $stmtCheckOwn->execute([$idContagem, $usuarioId]);
                 if ($stmtCheckOwn->fetchColumn() || $isAdmin) {
-                    $stmtUpdObs = $pdo->prepare("UPDATE cb_contagem SET observacao = ?, observacao_resolvida = 0 WHERE idContagem = ?");
-                    $stmtUpdObs->execute([$observacao !== '' ? $observacao : null, $idContagem]);
+                    if (!in_array($tipoErro, ['veiculo', 'quantidade', 'ambos'], true)) {
+                        if ($isAjax) {
+                            echo json_encode(['success' => false, 'message' => 'Selecione o tipo de erro (Veículo, Quantidade ou Ambos).']);
+                            exit;
+                        }
+                    }
+                    if (($tipoErro === 'veiculo' || $tipoErro === 'ambos') && $novoIdVeiculo <= 0) {
+                        if ($isAjax) {
+                            echo json_encode(['success' => false, 'message' => 'Selecione o veículo correto.']);
+                            exit;
+                        }
+                    }
+                    if (($tipoErro === 'quantidade' || $tipoErro === 'ambos') && ($novaQuantidade === null || $novaQuantidade < 0)) {
+                        if ($isAjax) {
+                            echo json_encode(['success' => false, 'message' => 'Informe a quantidade/ocupação correta.']);
+                            exit;
+                        }
+                    }
+
+                    $partesResumo = [];
+                    if ($tipoErro === 'veiculo' || $tipoErro === 'ambos') {
+                        $vTblObs = cbGetVeiculoTable($pdo);
+                        $stmtVP = $pdo->prepare("SELECT COALESCE(NULLIF(prefixo, 0), placa, CONCAT('#', idVeiculo)) FROM `$vTblObs` WHERE idVeiculo = ? LIMIT 1");
+                        $stmtVP->execute([$novoIdVeiculo]);
+                        $prefObs = (string)$stmtVP->fetchColumn();
+                        $partesResumo[] = 'Veículo -> ' . (function_exists('formatarNumeroVeiculo') ? formatarNumeroVeiculo($prefObs) : $prefObs);
+                    }
+                    if ($tipoErro === 'quantidade' || $tipoErro === 'ambos') {
+                        $partesResumo[] = 'Quantidade -> ' . (int)$novaQuantidade;
+                    }
+                    $observacaoFinal = 'Solicitação (' . implode(' | ', $partesResumo) . ')';
+                    if ($observacaoExtra !== '') {
+                        $observacaoFinal .= ' — ' . $observacaoExtra;
+                    }
+
+                    $stmtUpdObs = $pdo->prepare("
+                        UPDATE cb_contagem
+                        SET observacao = ?,
+                            observacao_resolvida = 0,
+                            obs_tipo_erro = ?,
+                            obs_novo_id_veiculo = ?,
+                            obs_nova_quantidade = ?,
+                            obs_status = 'pendente'
+                        WHERE idContagem = ?
+                    ");
+                    $stmtUpdObs->execute([
+                        $observacaoFinal,
+                        $tipoErro,
+                        ($tipoErro === 'veiculo' || $tipoErro === 'ambos') ? $novoIdVeiculo : null,
+                        ($tipoErro === 'quantidade' || $tipoErro === 'ambos') ? $novaQuantidade : null,
+                        $idContagem
+                    ]);
 
                     if ($isAjax) {
                         echo json_encode([
                             'success' => true,
-                            'message' => 'Observação salva com sucesso no banco de dados!',
+                            'message' => 'Solicitação de correção enviada com sucesso!',
                             'idContagem' => $idContagem,
-                            'observacao' => $observacao
+                            'observacao' => $observacaoFinal
                         ]);
                         exit;
                     }
-                    $mensagemSucesso = "Observação salva com sucesso!";
+                    $mensagemSucesso = "Solicitação de correção salva com sucesso!";
                 } else {
                     if ($isAjax) {
                         echo json_encode(['success' => false, 'message' => 'Sem permissão para editar esta observação.']);
@@ -1532,11 +1802,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         // -------------------------------------------------------------
-        // 13. EDIÇÃO DE REGISTRO DO DASHBOARD (EXCLUSIVO ADMINISTRADORES)
+        // 13. EDIÇÃO DE REGISTRO DO DASHBOARD (ADMIN COMPLETO / SUPERVISOR OBSERVAÇÕES)
         // -------------------------------------------------------------
         elseif ($action === 'admin_editar_registro_dashboard') {
-            if (!$isAdmin) {
-                echo json_encode(['success' => false, 'message' => 'Acesso negado: apenas administradores podem editar registros do dashboard.']);
+            if ($isVisualizador || (!$isAdmin && !$isGerente && !$isSupervisor)) {
+                echo json_encode(['success' => false, 'message' => 'Acesso negado: você não tem permissão para editar registros do dashboard.']);
                 exit;
             }
 
@@ -1546,9 +1816,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $novaOcupacao        = isset($_POST['ocupacao']) ? (int)$_POST['ocupacao'] : 0;
             $novosPassageiros    = isset($_POST['passageiros']) ? (int)$_POST['passageiros'] : 0;
             $novoIdVeiculo       = !empty($_POST['idVeiculo']) ? (int)$_POST['idVeiculo'] : 0;
+            $novaObservacao      = isset($_POST['observacao']) ? trim((string)$_POST['observacao']) : null;
+            $obsResolvidaFlag    = isset($_POST['observacao_resolvida']) ? (int)$_POST['observacao_resolvida'] : 1;
 
             if ($idContagem <= 0 && $idPesquisa <= 0) {
                 echo json_encode(['success' => false, 'message' => 'Nenhum registro selecionado para alteração.']);
+                exit;
+            }
+
+            if ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+                $pesqIdChk = $idPesquisa;
+                if ($pesqIdChk <= 0 && $idContagem > 0) {
+                    $stmtGetP = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetP->execute([$idContagem]);
+                    $pesqIdChk = (int)$stmtGetP->fetchColumn();
+                }
+                $stmtChkSupEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+                $stmtChkSupEd->execute([$pesqIdChk, $usuarioId]);
+                if ($pesqIdChk <= 0 || !$stmtChkSupEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você não está vinculado a esta pesquisa.']);
+                    exit;
+                }
+
+                if ($idContagem > 0) {
+                    $stmtUpdObs = $pdo->prepare("UPDATE cb_contagem SET observacao = ?, observacao_resolvida = ? WHERE idContagem = ?");
+                    $stmtUpdObs->execute([$novaObservacao ?? '', $obsResolvidaFlag ? 1 : 0, $idContagem]);
+                } elseif ($idPesquisa > 0) {
+                    $stmtUpdObs = $pdo->prepare("
+                        UPDATE cb_contagem c
+                        JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador
+                        SET c.observacao = ?, c.observacao_resolvida = ?
+                        WHERE pp.idPesquisa = ?
+                    ");
+                    $stmtUpdObs->execute([$novaObservacao ?? '', $obsResolvidaFlag ? 1 : 0, $idPesquisa]);
+                }
+
+                echo json_encode([
+                    'success' => true,
+                    'message' => 'Observação atualizada com sucesso!',
+                    'supervisorOnlyObs' => true,
+                    'idContagem' => $idContagem,
+                    'idPesquisa' => $idPesquisa,
+                    'novaObservacao' => $novaObservacao ?? '',
+                    'observacaoResolvida' => $obsResolvidaFlag ? 1 : 0
+                ]);
                 exit;
             }
 
@@ -1589,7 +1915,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             // 2. Se houver idContagem e novo veículo, atualizar cb_veiculoPesquisado exclusivo deste lançamento (sem alterar outros lançamentos do mesmo veículo)
             if ($idContagem > 0 && $novoIdVeiculo > 0) {
-                $stmtGetPP = $pdo->prepare("SELECT idPesquisaPesquisador, idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                $stmtGetPP = $pdo->prepare("SELECT pp.idPesquisaPesquisador, pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
                 $stmtGetPP->execute([$idContagem]);
                 $ppRowEd = $stmtGetPP->fetch();
                 if ($ppRowEd) {
@@ -1637,6 +1963,400 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'novoPrefixo' => $novoPrefixo,
                 'novaEmpresa' => $novaEmpresaNome
             ]);
+            exit;
+        }
+
+        // -------------------------------------------------------------
+        // 14. OBSERVAÇÃO GERAL DO PESQUISADOR (SOLICITAÇÃO DE REGISTRO PERDIDO)
+        // -------------------------------------------------------------
+        elseif ($action === 'criar_observacao_geral') {
+            $idPesquisaOg = !empty($_POST['idPesquisa']) ? (int)$_POST['idPesquisa'] : 0;
+            $idPPOg       = !empty($_POST['idPesquisaPesquisador']) ? (int)$_POST['idPesquisaPesquisador'] : null;
+            $idLinhaOg    = !empty($_POST['idLinha']) ? (int)$_POST['idLinha'] : null;
+            $idLocalOg    = !empty($_POST['idLocal']) ? (int)$_POST['idLocal'] : null;
+            $idVeiculoOg  = !empty($_POST['idVeiculo']) ? (int)$_POST['idVeiculo'] : null;
+            $horaPassOg   = trim((string)($_POST['horaPassagem'] ?? ''));
+            $qtdOg        = isset($_POST['quantidade']) ? max(0, (int)$_POST['quantidade']) : 0;
+            $viagemOg     = trim((string)($_POST['viagem'] ?? ''));
+            $tipoOpOg     = trim((string)($_POST['tipoOperacao'] ?? 'embarque'));
+            $tipoContOg   = trim((string)($_POST['tipoContagem'] ?? 'quantidade'));
+            $justifOg     = trim((string)($_POST['justificativa'] ?? ''));
+
+            if ($idPesquisaOg <= 0 || $horaPassOg === '') {
+                echo json_encode(['success' => false, 'message' => 'Informe a pesquisa e o horário em que o ônibus passou.']);
+                exit;
+            }
+
+            $stmtInsOg = $pdo->prepare("
+                INSERT INTO cb_observacoes_gerais
+                (idPesquisa, idPesquisaPesquisador, idUsuario, idLinha, idLocal, idVeiculo, horaPassagem, quantidade, viagem, tipoOperacao, tipoContagem, justificativa, status, dataCriacao)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pendente', NOW())
+            ");
+            $stmtInsOg->execute([
+                $idPesquisaOg, $idPPOg, $usuarioId, $idLinhaOg, $idLocalOg, $idVeiculoOg,
+                $horaPassOg, $qtdOg, $viagemOg !== '' ? $viagemOg : null,
+                $tipoOpOg !== '' ? $tipoOpOg : 'embarque',
+                $tipoContOg !== '' ? $tipoContOg : 'quantidade',
+                $justifOg !== '' ? $justifOg : null
+            ]);
+
+            echo json_encode(['success' => true, 'message' => 'Observação geral enviada para aprovação!']);
+            exit;
+        }
+
+        // -------------------------------------------------------------
+        // 15. ACEITAR OU REJEITAR OBSERVAÇÃO ESTRUTURADA EM REGISTRO EXISTENTE
+        // -------------------------------------------------------------
+        elseif ($action === 'decidir_observacao_registro') {
+            if ($isVisualizador || (!$isAdmin && !$isSupervisor && !$isGerente)) {
+                echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+                exit;
+            }
+            $idContagemDec = !empty($_POST['idContagem']) ? (int)$_POST['idContagem'] : 0;
+            $decisao       = isset($_POST['decisao']) ? strtolower(trim((string)$_POST['decisao'])) : '';
+            if ($idContagemDec <= 0 || !in_array($decisao, ['aceitar', 'rejeitar'], true)) {
+                echo json_encode(['success' => false, 'message' => 'Parâmetros inválidos.']);
+                exit;
+            }
+
+            $stmtInfoC = $pdo->prepare("
+                SELECT c.idContagem, c.idPesquisaPesquisador, c.idVeiculoPesquisado, c.quantidade,
+                       c.obs_tipo_erro, c.obs_novo_id_veiculo, c.obs_nova_quantidade, c.obs_status,
+                       pp.idPesquisa, p.idGerente
+                FROM cb_contagem c
+                JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador
+                JOIN cb_pesquisa p ON pp.idPesquisa = p.idPesquisa
+                WHERE c.idContagem = ? LIMIT 1
+            ");
+            $stmtInfoC->execute([$idContagemDec]);
+            $cRow = $stmtInfoC->fetch(PDO::FETCH_ASSOC);
+            if (!$cRow) {
+                echo json_encode(['success' => false, 'message' => 'Registro não encontrado.']);
+                exit;
+            }
+            $idPesqDec = (int)$cRow['idPesquisa'];
+            if ($isGerente && !$isAdmin && (int)$cRow['idGerente'] !== $usuarioId) {
+                echo json_encode(['success' => false, 'message' => 'Sem permissão nesta pesquisa.']);
+                exit;
+            }
+            if ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+                $stmtChkS = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+                $stmtChkS->execute([$idPesqDec, $usuarioId]);
+                if (!$stmtChkS->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Você não está vinculado a esta pesquisa.']);
+                    exit;
+                }
+            }
+
+            $novaQtdRes = (int)$cRow['quantidade'];
+            $novoPrefixoRes = '';
+            $novaEmpRes = '';
+            if ($decisao === 'aceitar') {
+                $tErr = strtolower((string)$cRow['obs_tipo_erro']);
+                $idPPDec = (int)$cRow['idPesquisaPesquisador'];
+
+                if (($tErr === 'veiculo' || $tErr === 'ambos') && !empty($cRow['obs_novo_id_veiculo'])) {
+                    $novoIdV = (int)$cRow['obs_novo_id_veiculo'];
+                    $stmtFindVP = $pdo->prepare("SELECT idVeiculoPesquisado FROM cb_veiculoPesquisado WHERE idPesquisaPesquisador = ? AND idVeiculo = ? LIMIT 1");
+                    $stmtFindVP->execute([$idPPDec, $novoIdV]);
+                    $novoVP = (int)$stmtFindVP->fetchColumn();
+                    if ($novoVP <= 0) {
+                        $pdo->prepare("INSERT INTO cb_veiculoPesquisado (idPesquisa, idPesquisaPesquisador, idVeiculo) VALUES (?, ?, ?)")->execute([$idPesqDec, $idPPDec, $novoIdV]);
+                        $novoVP = (int)$pdo->lastInsertId();
+                    }
+                    if ($novoVP > 0) {
+                        $pdo->prepare("UPDATE cb_contagem SET idVeiculoPesquisado = ? WHERE idContagem = ?")->execute([$novoVP, $idContagemDec]);
+                    }
+                    $vTblDec = cbGetVeiculoTable($pdo);
+                    $stmtVInfo = $pdo->prepare("SELECT v.prefixo, COALESCE(e.nome, e.nomeEmpresa, 'S/ Empresa') as empNome FROM `$vTblDec` v LEFT JOIN cb_empresa e ON v.idEmpresa = e.idEmpresa WHERE v.idVeiculo = ? LIMIT 1");
+                    $stmtVInfo->execute([$novoIdV]);
+                    if ($vi = $stmtVInfo->fetch(PDO::FETCH_ASSOC)) {
+                        $novoPrefixoRes = function_exists('formatarNumeroVeiculo') ? formatarNumeroVeiculo($vi['prefixo']) : $vi['prefixo'];
+                        $novaEmpRes = $vi['empNome'];
+                    }
+                }
+
+                if (($tErr === 'quantidade' || $tErr === 'ambos') && $cRow['obs_nova_quantidade'] !== null) {
+                    $novaQtdRes = (int)$cRow['obs_nova_quantidade'];
+                    $pdo->prepare("UPDATE cb_contagem SET quantidade = ? WHERE idContagem = ?")->execute([$novaQtdRes, $idContagemDec]);
+                    $stmtSum = $pdo->prepare("SELECT COALESCE(SUM(CASE WHEN c.quantidade >= 0 THEN c.quantidade ELSE 0 END), 0) FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE pp.idPesquisa = ?");
+                    $stmtSum->execute([$idPesqDec]);
+                    $pdo->prepare("UPDATE cb_pesquisa SET totalPassageiros = ? WHERE idPesquisa = ?")->execute([(int)$stmtSum->fetchColumn(), $idPesqDec]);
+                }
+            }
+
+            $novoObsStatus = ($decisao === 'aceitar') ? 'aceita' : 'rejeitada';
+            $pdo->prepare("UPDATE cb_contagem SET obs_status = ?, observacao_resolvida = 1 WHERE idContagem = ?")->execute([$novoObsStatus, $idContagemDec]);
+
+            echo json_encode([
+                'success' => true,
+                'message' => ($decisao === 'aceitar') ? 'Alteração aceita e aplicada ao registro!' : 'Solicitação rejeitada.',
+                'decisao' => $decisao,
+                'idContagem' => $idContagemDec,
+                'novaQuantidade' => $novaQtdRes,
+                'novoPrefixo' => $novoPrefixoRes,
+                'novaEmpresa' => $novaEmpRes
+            ]);
+            exit;
+        }
+
+        // -------------------------------------------------------------
+        // 16. ACEITAR OU REJEITAR OBSERVAÇÃO GERAL (CRIA REGISTRO FORMATADO)
+        // -------------------------------------------------------------
+        elseif ($action === 'decidir_observacao_geral') {
+            if ($isVisualizador || (!$isAdmin && !$isGerente && !$isSupervisor)) {
+                echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+                exit;
+            }
+            $idOg = !empty($_POST['idObsGeral']) ? (int)$_POST['idObsGeral'] : 0;
+            $decisao = isset($_POST['decisao']) ? strtolower(trim((string)$_POST['decisao'])) : '';
+            if ($idOg <= 0 || !in_array($decisao, ['aceitar', 'rejeitar'], true)) {
+                echo json_encode(['success' => false, 'message' => 'Parâmetros inválidos.']);
+                exit;
+            }
+
+            $stmtOg = $pdo->prepare("SELECT og.*, p.idGerente FROM cb_observacoes_gerais og JOIN cb_pesquisa p ON og.idPesquisa = p.idPesquisa WHERE og.idObsGeral = ? LIMIT 1");
+            $stmtOg->execute([$idOg]);
+            $og = $stmtOg->fetch(PDO::FETCH_ASSOC);
+            if (!$og || $og['status'] !== 'pendente') {
+                echo json_encode(['success' => false, 'message' => 'Observação geral não encontrada ou já decidida.']);
+                exit;
+            }
+            $idPesqOg = (int)$og['idPesquisa'];
+            if ($isGerente && !$isAdmin && (int)$og['idGerente'] !== $usuarioId) {
+                echo json_encode(['success' => false, 'message' => 'Sem permissão nesta pesquisa.']);
+                exit;
+            }
+            if ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+                $stmtChkS = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+                $stmtChkS->execute([$idPesqOg, $usuarioId]);
+                if (!$stmtChkS->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Você não está vinculado a esta pesquisa.']);
+                    exit;
+                }
+            }
+
+            if ($decisao === 'aceitar') {
+                $dataBase = !empty($og['dataCriacao']) ? substr((string)$og['dataCriacao'], 0, 10) : date('Y-m-d');
+                $horaStr  = preg_match('/^\d{2}:\d{2}(:\d{2})?$/', (string)$og['horaPassagem']) ? $og['horaPassagem'] : date('H:i:s');
+                if (strlen($horaStr) === 5) $horaStr .= ':00';
+                $dataHoraNovo = $dataBase . ' ' . $horaStr;
+                $qtdNova = (int)$og['quantidade'];
+                $idVeicNovo = !empty($og['idVeiculo']) ? (int)$og['idVeiculo'] : null;
+
+                $stmtInsPP = $pdo->prepare("
+                    INSERT INTO cb_pesquisa_pesquisador
+                    (idPesquisa, idUsuario, idLinha, idLocal, idVeiculo, viagem, tipoOperacao, tipoContagem, condTempo, turno, totalPassageiros, status, dataInicio, dataFim)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Bom', 'Matutino', ?, 'concluida', ?, ?)
+                ");
+                $stmtInsPP->execute([
+                    $idPesqOg, (int)$og['idUsuario'], $og['idLinha'], $og['idLocal'], $idVeicNovo,
+                    $og['viagem'], $og['tipoOperacao'] ?: 'embarque', $og['tipoContagem'] ?: 'quantidade',
+                    $qtdNova, $dataHoraNovo, $dataHoraNovo
+                ]);
+                $novoIdPP = (int)$pdo->lastInsertId();
+
+                $novoIdVP = null;
+                if ($idVeicNovo > 0) {
+                    $pdo->prepare("INSERT INTO cb_veiculoPesquisado (idPesquisa, idPesquisaPesquisador, idVeiculo) VALUES (?, ?, ?)")->execute([$idPesqOg, $novoIdPP, $idVeicNovo]);
+                    $novoIdVP = (int)$pdo->lastInsertId();
+                }
+
+                $pdo->prepare("INSERT INTO cb_contagem (idPesquisaPesquisador, idVeiculoPesquisado, quantidade, dataHora, observacao, observacao_resolvida) VALUES (?, ?, ?, ?, ?, 1)")
+                    ->execute([$novoIdPP, $novoIdVP, $qtdNova, $dataHoraNovo, $og['justificativa']]);
+
+                $stmtSum = $pdo->prepare("SELECT COALESCE(SUM(CASE WHEN c.quantidade >= 0 THEN c.quantidade ELSE 0 END), 0) FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE pp.idPesquisa = ?");
+                $stmtSum->execute([$idPesqOg]);
+                $pdo->prepare("UPDATE cb_pesquisa SET totalPassageiros = ? WHERE idPesquisa = ?")->execute([(int)$stmtSum->fetchColumn(), $idPesqOg]);
+            }
+
+            $novoStatusOg = ($decisao === 'aceitar') ? 'aceita' : 'rejeitada';
+            $pdo->prepare("UPDATE cb_observacoes_gerais SET status = ?, idSuperiorDecisao = ?, dataDecisao = NOW() WHERE idObsGeral = ?")->execute([$novoStatusOg, $usuarioId, $idOg]);
+
+            echo json_encode([
+                'success' => true,
+                'message' => ($decisao === 'aceitar') ? 'Registro criado com sucesso a partir da observação do pesquisador!' : 'Solicitação rejeitada.'
+            ]);
+            exit;
+        }
+
+        // -------------------------------------------------------------
+        // 17. CRIAÇÃO MANUAL DE REGISTRO POR GERENTE / SUPERVISOR / ADMIN
+        // -------------------------------------------------------------
+        elseif ($action === 'criar_registro_superior') {
+            if ($isVisualizador || (!$isAdmin && !$isGerente && !$isSupervisor)) {
+                echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+                exit;
+            }
+            $idPesqSup  = !empty($_POST['idPesquisa']) ? (int)$_POST['idPesquisa'] : 0;
+            $idUsuSup   = !empty($_POST['idUsuario']) ? (int)$_POST['idUsuario'] : 0;
+            $idLinhaSup = !empty($_POST['idLinha']) ? (int)$_POST['idLinha'] : null;
+            $idLocalSup = !empty($_POST['idLocal']) ? (int)$_POST['idLocal'] : null;
+            $idVeicSup  = !empty($_POST['idVeiculo']) ? (int)$_POST['idVeiculo'] : null;
+            $dataSup    = trim((string)($_POST['data'] ?? date('Y-m-d')));
+            $horaSup    = trim((string)($_POST['hora'] ?? date('H:i')));
+            $viagemSup  = trim((string)($_POST['viagem'] ?? ''));
+            $tipoOpSup  = trim((string)($_POST['tipoOperacao'] ?? 'embarque'));
+            $tipoCtSup  = trim((string)($_POST['tipoContagem'] ?? 'quantidade'));
+            $tempoSup   = trim((string)($_POST['condTempo'] ?? 'Bom'));
+            $turnoSup   = trim((string)($_POST['turno'] ?? 'Matutino'));
+            $qtdSup     = isset($_POST['quantidade']) ? max(0, (int)$_POST['quantidade']) : 0;
+            $obsSup     = trim((string)($_POST['observacao'] ?? ''));
+
+            if ($idPesqSup <= 0 || $idUsuSup <= 0) {
+                echo json_encode(['success' => false, 'message' => 'Selecione a pesquisa e o pesquisador.']);
+                exit;
+            }
+
+            $stmtPChk = $pdo->prepare("SELECT idPesquisa, idGerente FROM cb_pesquisa WHERE idPesquisa = ? LIMIT 1");
+            $stmtPChk->execute([$idPesqSup]);
+            $pRowS = $stmtPChk->fetch(PDO::FETCH_ASSOC);
+            if (!$pRowS) {
+                echo json_encode(['success' => false, 'message' => 'Pesquisa não encontrada.']);
+                exit;
+            }
+            if ($isGerente && !$isAdmin && (int)$pRowS['idGerente'] !== $usuarioId) {
+                echo json_encode(['success' => false, 'message' => 'Você só pode criar registros em suas próprias pesquisas.']);
+                exit;
+            }
+            if ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+                $stmtChkS = $pdo->prepare("SELECT 1 FROM cb_pesquisa_supervisores WHERE idPesquisa = ? AND idUsuario = ? LIMIT 1");
+                $stmtChkS->execute([$idPesqSup, $usuarioId]);
+                if (!$stmtChkS->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Você não está vinculado a esta pesquisa.']);
+                    exit;
+                }
+            }
+
+            if (strlen($horaSup) === 5) $horaSup .= ':00';
+            $dtFull = $dataSup . ' ' . $horaSup;
+
+            $stmtInsPP = $pdo->prepare("
+                INSERT INTO cb_pesquisa_pesquisador
+                (idPesquisa, idUsuario, idLinha, idLocal, idVeiculo, viagem, tipoOperacao, tipoContagem, condTempo, turno, totalPassageiros, status, dataInicio, dataFim)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'concluida', ?, ?)
+            ");
+            $stmtInsPP->execute([
+                $idPesqSup, $idUsuSup, $idLinhaSup, $idLocalSup, $idVeicSup,
+                $viagemSup !== '' ? $viagemSup : null, $tipoOpSup, $tipoCtSup, $tempoSup, $turnoSup,
+                $qtdSup, $dtFull, $dtFull
+            ]);
+            $novoIdPP = (int)$pdo->lastInsertId();
+
+            $novoIdVP = null;
+            if ($idVeicSup > 0) {
+                $pdo->prepare("INSERT INTO cb_veiculoPesquisado (idPesquisa, idPesquisaPesquisador, idVeiculo) VALUES (?, ?, ?)")->execute([$idPesqSup, $novoIdPP, $idVeicSup]);
+                $novoIdVP = (int)$pdo->lastInsertId();
+            }
+
+            $pdo->prepare("INSERT INTO cb_contagem (idPesquisaPesquisador, idVeiculoPesquisado, quantidade, dataHora, observacao, observacao_resolvida) VALUES (?, ?, ?, ?, ?, 1)")
+                ->execute([$novoIdPP, $novoIdVP, $qtdSup, $dtFull, $obsSup !== '' ? $obsSup : null]);
+
+            $stmtSum = $pdo->prepare("SELECT COALESCE(SUM(CASE WHEN c.quantidade >= 0 THEN c.quantidade ELSE 0 END), 0) FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE pp.idPesquisa = ?");
+            $stmtSum->execute([$idPesqSup]);
+            $pdo->prepare("UPDATE cb_pesquisa SET totalPassageiros = ? WHERE idPesquisa = ?")->execute([(int)$stmtSum->fetchColumn(), $idPesqSup]);
+
+            echo json_encode(['success' => true, 'message' => 'Registro criado com sucesso!']);
+            exit;
+        }
+
+        // -------------------------------------------------------------
+        // 18. EDITAR VÍNCULOS DA PESQUISA (PESQUISADORES, SUPERVISORES, VISUALIZADORES)
+        // -------------------------------------------------------------
+        elseif ($action === 'editar_vinculos_pesquisa') {
+            if (!$isAdmin && !$isGerente) {
+                echo json_encode(['success' => false, 'message' => 'Acesso negado.']);
+                exit;
+            }
+            $idPesqEdV = !empty($_POST['idPesquisa']) ? (int)$_POST['idPesquisa'] : 0;
+            if ($idPesqEdV <= 0) {
+                echo json_encode(['success' => false, 'message' => 'Pesquisa inválida.']);
+                exit;
+            }
+            $stmtPChk = $pdo->prepare("SELECT idPesquisa, idGerente, status FROM cb_pesquisa WHERE idPesquisa = ? LIMIT 1");
+            $stmtPChk->execute([$idPesqEdV]);
+            $pRowV = $stmtPChk->fetch(PDO::FETCH_ASSOC);
+            if (!$pRowV) {
+                echo json_encode(['success' => false, 'message' => 'Pesquisa não encontrada.']);
+                exit;
+            }
+            if ($isGerente && !$isAdmin && (int)$pRowV['idGerente'] !== (int)$usuarioId) {
+                echo json_encode(['success' => false, 'message' => 'Você só pode editar vínculos de suas próprias pesquisas.']);
+                exit;
+            }
+
+            $podeEditarPesqSup = ($isAdmin || (($pRowV['status'] ?? '') === 'em_andamento'));
+            $pesqIds = isset($_POST['pesquisadores']) && is_array($_POST['pesquisadores']) ? $_POST['pesquisadores'] : [];
+            $supIds  = isset($_POST['supervisores']) && is_array($_POST['supervisores']) ? $_POST['supervisores'] : [];
+            $visIds  = isset($_POST['visualizadores']) && is_array($_POST['visualizadores']) ? $_POST['visualizadores'] : [];
+
+            $pdo->beginTransaction();
+            try {
+                if ($podeEditarPesqSup) {
+                    $pdo->prepare("DELETE FROM cb_pesquisa_usuarios WHERE idPesquisa = ?")->execute([$idPesqEdV]);
+                    $stmtInsP = $pdo->prepare("INSERT IGNORE INTO cb_pesquisa_usuarios (idPesquisa, idUsuario) SELECT ?, idusuarios FROM cb_usuarios WHERE idusuarios = ? AND ativo = 1 AND LOWER(COALESCE(cargo, '')) = 'pesquisador'");
+                    foreach ($pesqIds as $uidV) { if ((int)$uidV > 0) $stmtInsP->execute([$idPesqEdV, (int)$uidV]); }
+
+                    $pdo->prepare("DELETE FROM cb_pesquisa_supervisores WHERE idPesquisa = ?")->execute([$idPesqEdV]);
+                    $stmtInsS = $pdo->prepare("INSERT IGNORE INTO cb_pesquisa_supervisores (idPesquisa, idUsuario) SELECT ?, idusuarios FROM cb_usuarios WHERE idusuarios = ? AND ativo = 1 AND (acesso = 4 OR LOWER(COALESCE(cargo, '')) = 'supervisor')");
+                    foreach ($supIds as $uidV) { if ((int)$uidV > 0) $stmtInsS->execute([$idPesqEdV, (int)$uidV]); }
+                }
+
+                $pdo->prepare("DELETE FROM cb_pesquisa_visualizadores WHERE idPesquisa = ?")->execute([$idPesqEdV]);
+                $stmtInsV = $pdo->prepare("INSERT IGNORE INTO cb_pesquisa_visualizadores (idPesquisa, idUsuario) SELECT ?, idusuarios FROM cb_usuarios WHERE idusuarios = ? AND ativo = 1 AND (acesso = 3 OR LOWER(COALESCE(cargo, '')) IN ('visualizador', 'observador'))");
+                foreach ($visIds as $uidV) { if ((int)$uidV > 0) $stmtInsV->execute([$idPesqEdV, (int)$uidV]); }
+
+                $pdo->commit();
+                echo json_encode(['success' => true, 'message' => 'Vínculos da pesquisa atualizados com sucesso!']);
+            } catch (\Exception $exTx) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                echo json_encode(['success' => false, 'message' => 'Erro ao atualizar vínculos: ' . $exTx->getMessage()]);
+            }
             exit;
         }
 
@@ -1731,6 +2451,7 @@ if (!empty($pesquisasDisponiveis)) {
             'viagem' => $pItem['viagem'] ?? '',
             'tipoTransporte' => $pItem['tipoTransporte'] ?? '',
             'tipoOperacao' => $pItem['tipoOperacao'] ?? '',
+            'modoContagem' => $pItem['modoContagem'] ?? 'livre',
             'linhas' => $linhasItem,
             'locais' => $locaisItem,
             'veiculos' => $veiculosItem
@@ -1740,10 +2461,16 @@ if (!empty($pesquisasDisponiveis)) {
 
 // Lista de usuários pesquisadores para vincular ao criar nova pesquisa (somente cargo Pesquisador)
 $usuariosPesquisadoresCriacao = [];
+$usuariosSupervisoresCriacao = [];
+$usuariosVisualizadoresCriacao = [];
 if ($isAdmin || $isGerente) {
     try {
         $stmtU = $pdo->query("SELECT idusuarios, nome, login, cargo, acesso FROM cb_usuarios WHERE ativo = 1 AND LOWER(COALESCE(cargo, '')) = 'pesquisador' ORDER BY nome ASC");
         $usuariosPesquisadoresCriacao = $stmtU->fetchAll(PDO::FETCH_ASSOC);
+        $stmtSupList = $pdo->query("SELECT idusuarios, nome, login, cargo, acesso FROM cb_usuarios WHERE ativo = 1 AND (acesso = 4 OR LOWER(COALESCE(cargo, '')) = 'supervisor') ORDER BY nome ASC");
+        $usuariosSupervisoresCriacao = $stmtSupList ? $stmtSupList->fetchAll(PDO::FETCH_ASSOC) : [];
+        $stmtVisList = $pdo->query("SELECT idusuarios, nome, login, cargo, acesso FROM cb_usuarios WHERE ativo = 1 AND (acesso = 3 OR LOWER(COALESCE(cargo, '')) IN ('visualizador', 'observador')) ORDER BY nome ASC");
+        $usuariosVisualizadoresCriacao = $stmtVisList ? $stmtVisList->fetchAll(PDO::FETCH_ASSOC) : [];
     } catch (\Exception $exU) {}
 }
 
@@ -1772,7 +2499,7 @@ try {
 } catch (\Exception $e) {}
 
 // Parâmetros de Filtro GET do Histórico e Dashboard
-$visaoAtiva = (($isAdmin || $isGerente) && isset($_GET['visao']) && $_GET['visao'] === 'graficos') ? 'graficos' : 'tabela';
+$visaoAtiva = (($isAdmin || $isVisualizador || $isGerente) && isset($_GET['visao']) && $_GET['visao'] === 'graficos') ? 'graficos' : 'tabela';
 $graficoTipoAtivo = (!empty($_GET['grafico_tipo']) && in_array(strtolower(trim($_GET['grafico_tipo'])), ['pie', 'line', 'bar'])) ? strtolower(trim($_GET['grafico_tipo'])) : 'pie';
 
 $filtroDataInicio = !empty($_GET['data_inicio']) ? trim($_GET['data_inicio']) : '';
@@ -1787,14 +2514,28 @@ $filtroLocal      = !empty($_GET['idLocal']) ? (int)$_GET['idLocal'] : 0;
 $filtroTipoOp     = !empty($_GET['tipoOperacao']) ? trim($_GET['tipoOperacao']) : '';
 $filtroUsuario    = !empty($_GET['idUsuario']) ? (int)$_GET['idUsuario'] : 0;
 
+if (($isVisualizador || $isSupervisor) && !$isAdmin) {
+    $filtroEmpresa = 0;
+    $filtroLinha   = 0;
+    $filtroUsuario = 0;
+}
+
 // Pesquisas disponíveis para filtro no Dashboard e Gráficos
 $pesquisasFiltroDisponiveis = [];
 try {
     if ($isAdmin) {
         $stmtPF = $pdo->query("SELECT idPesquisa, nome, status FROM cb_pesquisa WHERE LOWER(COALESCE(status, '')) != 'cancelada' ORDER BY idPesquisa DESC");
         $pesquisasFiltroDisponiveis = $stmtPF ? $stmtPF->fetchAll(PDO::FETCH_ASSOC) : [];
+    } elseif ($isVisualizador) {
+        $stmtPF = $pdo->prepare("SELECT idPesquisa, nome, status FROM cb_pesquisa WHERE LOWER(COALESCE(status, '')) != 'cancelada' AND idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_visualizadores WHERE idUsuario = ?) ORDER BY idPesquisa DESC");
+        $stmtPF->execute([$usuarioId]);
+        $pesquisasFiltroDisponiveis = $stmtPF->fetchAll(PDO::FETCH_ASSOC);
     } elseif ($isGerente) {
         $stmtPF = $pdo->prepare("SELECT idPesquisa, nome, status FROM cb_pesquisa WHERE LOWER(COALESCE(status, '')) != 'cancelada' AND idGerente = ? ORDER BY idPesquisa DESC");
+        $stmtPF->execute([$usuarioId]);
+        $pesquisasFiltroDisponiveis = $stmtPF->fetchAll(PDO::FETCH_ASSOC);
+    } elseif ($isSupervisor) {
+        $stmtPF = $pdo->prepare("SELECT idPesquisa, nome, status FROM cb_pesquisa WHERE LOWER(COALESCE(status, '')) != 'cancelada' AND idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_supervisores WHERE idUsuario = ?) ORDER BY idPesquisa DESC");
         $stmtPF->execute([$usuarioId]);
         $pesquisasFiltroDisponiveis = $stmtPF->fetchAll(PDO::FETCH_ASSOC);
     } else {
@@ -1803,6 +2544,36 @@ try {
         $pesquisasFiltroDisponiveis = $stmtPF->fetchAll(PDO::FETCH_ASSOC);
     }
 } catch (\Exception $exPF) {}
+
+// Metadados detalhados das pesquisas para criação manual de registros por Admin / Gerente / Supervisor
+$pesquisasMetaSuperiores = [];
+if ($isAdmin || $isGerente || $isSupervisor) {
+    foreach ($pesquisasFiltroDisponiveis as $pfMeta) {
+        $pidM = (int)$pfMeta['idPesquisa'];
+        $linM = []; $locM = []; $usuM = [];
+        try {
+            $stLM = $pdo->prepare("SELECT l.idLinha, l.numero, l.descricao FROM cb_pesquisa_linhas pl JOIN cb_linha l ON pl.idLinha = l.idLinha WHERE pl.idPesquisa = ? ORDER BY l.numero ASC");
+            $stLM->execute([$pidM]);
+            $linM = $stLM->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($linM)) {
+                $linM = $linhasDisponiveis;
+            }
+            $stLocM = $pdo->prepare("SELECT loc.idLocal, loc.local FROM cb_pesquisa_locais ploc JOIN cb_locais loc ON ploc.idLocal = loc.idLocal WHERE ploc.idPesquisa = ? ORDER BY loc.local ASC");
+            $stLocM->execute([$pidM]);
+            $locM = $stLocM->fetchAll(PDO::FETCH_ASSOC);
+            $stUM = $pdo->prepare("SELECT u.idusuarios, COALESCE(u.nome, u.login) as nome FROM cb_pesquisa_usuarios pu JOIN cb_usuarios u ON pu.idUsuario = u.idusuarios WHERE pu.idPesquisa = ? AND u.ativo = 1 AND LOWER(COALESCE(u.cargo, '')) = 'pesquisador' ORDER BY u.nome ASC");
+            $stUM->execute([$pidM]);
+            $usuM = $stUM->fetchAll(PDO::FETCH_ASSOC);
+        } catch (\Exception $exM) {}
+        $pesquisasMetaSuperiores[$pidM] = [
+            'idPesquisa' => $pidM,
+            'nome' => $pfMeta['nome'] ?? ('Pesquisa #' . $pidM),
+            'linhas' => $linM,
+            'locais' => $locM,
+            'usuarios' => $usuM
+        ];
+    }
+}
 
 // Seleção de linhas para os gráficos de linhas e barras (até 10 linhas para comparação)
 $filtroLinhasComparar = [];
@@ -1815,6 +2586,9 @@ if (!empty($_GET['linhas_comparar'])) {
 }
 if (count($filtroLinhasComparar) > 10) {
     $filtroLinhasComparar = array_slice($filtroLinhasComparar, 0, 10);
+}
+if ($isVisualizador && !$isAdmin) {
+    $filtroLinhasComparar = [];
 }
 
 // Usuários disponíveis para filtro do Dashboard (Gerente e Administrador)
@@ -1861,8 +2635,9 @@ try {
     $whereClausesT1[] = "LOWER(COALESCE(p.status, '')) != 'cancelada'";
 
     // Restrição de visualização no Dashboard:
-    // Administrador: vê tudo (ou filtra por pesquisador se selecionado)
+    // Administrador / Observador: vê tudo (ou filtra por pesquisador se selecionado)
     // Gerente: SÓ PODE VER REGISTROS NO DASHBOARD DE SUAS PRÓPRIAS PESQUISAS!
+    // Supervisor: SÓ PODE VER REGISTROS DAS PESQUISAS EM QUE ESTÁ VINCULADO!
     // Pesquisador comum: vê apenas seus próprios registros
     if ($isAdmin) {
         if ($filtroUsuario > 0) {
@@ -1874,10 +2649,26 @@ try {
             $whereClauses[]   = "1=1";
             $whereClausesT1[] = "1=1";
         }
+    } elseif ($isVisualizador) {
+        $whereClauses[]   = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_visualizadores WHERE idUsuario = ?)";
+        $paramsHist[]     = $usuarioId;
+        $whereClausesT1[] = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_visualizadores WHERE idUsuario = ?)";
+        $paramsT1[]       = $usuarioId;
     } elseif ($isGerente) {
         $whereClauses[]   = "p.idGerente = ?";
         $paramsHist[]     = $usuarioId;
         $whereClausesT1[] = "p.idGerente = ?";
+        $paramsT1[]       = $usuarioId;
+        if ($filtroUsuario > 0) {
+            $whereClauses[]   = "c.idUsuario = ?";
+            $paramsHist[]     = $filtroUsuario;
+            $whereClausesT1[] = "c.idUsuario = ?";
+            $paramsT1[]       = $filtroUsuario;
+        }
+    } elseif ($isSupervisor) {
+        $whereClauses[]   = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_supervisores WHERE idUsuario = ?)";
+        $paramsHist[]     = $usuarioId;
+        $whereClausesT1[] = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_supervisores WHERE idUsuario = ?)";
         $paramsT1[]       = $usuarioId;
         if ($filtroUsuario > 0) {
             $whereClauses[]   = "c.idUsuario = ?";
@@ -2160,6 +2951,11 @@ try {
             CASE WHEN LOWER(c.tipoContagem) LIKE '%perc%' THEN ct.quantidade ELSE NULL END as mediaPercentual,
             ct.observacao as observacaoContagem,
             ct.observacao_resolvida as observacaoResolvida,
+            ct.obs_tipo_erro,
+            ct.obs_novo_id_veiculo,
+            ct.obs_nova_quantidade,
+            ct.obs_status,
+            COALESCE(NULLIF(v_obs.prefixo, 0), v_obs.placa, '') as obsNovoVeiculoPrefixo,
             1 as totalRegistros
         FROM cb_contagem ct
         JOIN cb_pesquisa_pesquisador c ON ct.idPesquisaPesquisador = c.idPesquisaPesquisador
@@ -2170,6 +2966,7 @@ try {
         LEFT JOIN cb_locais loc ON c.idLocal = loc.idLocal
         LEFT JOIN cb_veiculoPesquisado vp ON ct.idVeiculoPesquisado = vp.idVeiculoPesquisado
         LEFT JOIN cb_veiculo v_vp ON vp.idVeiculo = v_vp.idVeiculo
+        LEFT JOIN cb_veiculo v_obs ON ct.obs_novo_id_veiculo = v_obs.idVeiculo
         LEFT JOIN `$targetEmpTable` e ON COALESCE(v_vp.idEmpresa, v.idEmpresa, l.idEmpresa) = e.idEmpresa
         WHERE ct.quantidade >= 0 AND $whereSqlT1
         ORDER BY COALESCE(ct.dataHora, c.dataInicio) DESC, ct.idContagem DESC
@@ -2194,7 +2991,7 @@ try {
     // Na Visão por Pesquisa, NÃO APARECE O PESQUISADOR, APENAS O GERENTE!
     // Usuário comum (Pesquisador) não tem acesso à Visão por Pesquisa.
     // Gerente só vê suas próprias pesquisas, Admin vê todas.
-    if ($isAdmin || $isGerente) {
+    if ($isAdmin || $isGerente || $isVisualizador || $isSupervisor) {
     try {
         $wherePesqDash = [];
         $paramsPesqDash = [];
@@ -2203,6 +3000,27 @@ try {
 
         if ($isGerente && !$isAdmin) {
             $wherePesqDash[] = "p.idGerente = ?";
+            $paramsPesqDash[] = $usuarioId;
+        } elseif ($isVisualizador && !$isAdmin) {
+            $wherePesqDash[] = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_visualizadores WHERE idUsuario = ?)";
+            $paramsPesqDash[] = $usuarioId;
+        } elseif ($isGerente && !$isAdmin) {
+                $pesqIdCoordChk = $idPesquisa;
+                if ($pesqIdCoordChk <= 0 && $idContagem > 0) {
+                    $stmtGetPC = $pdo->prepare("SELECT pp.idPesquisa FROM cb_contagem c JOIN cb_pesquisa_pesquisador pp ON c.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE c.idContagem = ? LIMIT 1");
+                    $stmtGetPC->execute([$idContagem]);
+                    $pesqIdCoordChk = (int)$stmtGetPC->fetchColumn();
+                }
+                $stmtChkCoordEd = $pdo->prepare("SELECT 1 FROM cb_pesquisa WHERE idPesquisa = ? AND idGerente = ? LIMIT 1");
+                $stmtChkCoordEd->execute([$pesqIdCoordChk, $usuarioId]);
+                if ($pesqIdCoordChk <= 0 || !$stmtChkCoordEd->fetchColumn()) {
+                    echo json_encode(['success' => false, 'message' => 'Acesso negado: você só pode editar registros de suas próprias pesquisas.']);
+                    exit;
+                }
+            }
+
+            if ($isSupervisor && !$isAdmin && !$isGerente) {
+            $wherePesqDash[] = "p.idPesquisa IN (SELECT idPesquisa FROM cb_pesquisa_supervisores WHERE idUsuario = ?)";
             $paramsPesqDash[] = $usuarioId;
         }
 
@@ -2253,6 +3071,10 @@ try {
             $stmtLoc = $pdo->prepare("SELECT loc.local FROM cb_pesquisa_locais ploc JOIN cb_locais loc ON ploc.idLocal = loc.idLocal WHERE ploc.idPesquisa = ?");
             $stmtLoc->execute([$pId]);
             $rP['locaisStr'] = implode(', ', $stmtLoc->fetchAll(PDO::FETCH_COLUMN));
+
+            $stmtOgCnt = $pdo->prepare("SELECT COUNT(*) FROM cb_observacoes_gerais WHERE idPesquisa = ? AND status = 'pendente'");
+            $stmtOgCnt->execute([$pId]);
+            $rP['obsGeraisPendentes'] = (int)$stmtOgCnt->fetchColumn();
         }
         unset($rP);
         $dadosTabelaPesquisas = $rowsPesqDash;
@@ -2302,8 +3124,8 @@ $dashKpisMap = [
     ]
 ];
 
-if (!isset($visaoAtiva) || (!$isAdmin && !$isGerente)) {
-    $visaoAtiva = (($isAdmin || $isGerente) && isset($_GET['visao']) && $_GET['visao'] === 'graficos') ? 'graficos' : 'tabela';
+if (!isset($visaoAtiva) || (!$isAdmin && !$isVisualizador && !$isGerente)) {
+    $visaoAtiva = (($isAdmin || $isVisualizador || $isGerente) && isset($_GET['visao']) && $_GET['visao'] === 'graficos') ? 'graficos' : 'tabela';
 }
 if (!isset($graficoTipoAtivo)) {
     $graficoTipoAtivo = (!empty($_GET['grafico_tipo']) && in_array(strtolower(trim($_GET['grafico_tipo'])), ['pie', 'line', 'bar'])) ? strtolower(trim($_GET['grafico_tipo'])) : 'pie';
@@ -2734,6 +3556,91 @@ if (empty($empresasDisponiveis)) {
     } catch (\Exception $e) {}
 }
 
+$pesqPeriodoMin = '';
+$pesqPeriodoMax = '';
+if ($filtroPesquisa > 0) {
+    try {
+        $stmtPInfo = $pdo->prepare("SELECT idPesquisa, tipoTransporte, DATE(dataInicio) as dIni, DATE(dataFim) as dFim FROM cb_pesquisa WHERE idPesquisa = ? LIMIT 1");
+        $stmtPInfo->execute([$filtroPesquisa]);
+        $pInfoFilt = $stmtPInfo->fetch(PDO::FETCH_ASSOC);
+        if ($pInfoFilt) {
+            // 1. Linhas da pesquisa
+            $stmtPL = $pdo->prepare("SELECT l.idLinha, l.numero, l.descricao, l.linha FROM cb_pesquisa_linhas pl JOIN cb_linha l ON pl.idLinha = l.idLinha WHERE pl.idPesquisa = ? AND l.ativo = 1 ORDER BY l.numero, l.descricao");
+            $stmtPL->execute([$filtroPesquisa]);
+            $linhasPesqFilt = $stmtPL->fetchAll();
+            if (empty($linhasPesqFilt)) {
+                $stmtPL2 = $pdo->prepare("SELECT DISTINCT l.idLinha, l.numero, l.descricao, l.linha FROM cb_pesquisa_pesquisador pp JOIN cb_linha l ON pp.idLinha = l.idLinha WHERE pp.idPesquisa = ? AND l.ativo = 1 ORDER BY l.numero, l.descricao");
+                $stmtPL2->execute([$filtroPesquisa]);
+                $linhasPesqFilt = $stmtPL2->fetchAll();
+            }
+            $linhasDisponiveis = $linhasPesqFilt;
+            $idsLinhasValidas = array_map(function($x) { return (int)$x['idLinha']; }, $linhasDisponiveis);
+            if ($filtroLinha > 0 && !in_array($filtroLinha, $idsLinhasValidas, true)) {
+                $filtroLinha = 0;
+            }
+
+            // 2. Locais da pesquisa
+            $stmtPLoc = $pdo->prepare("SELECT loc.idLocal, loc.local, loc.regiao FROM cb_pesquisa_locais ploc JOIN cb_locais loc ON ploc.idLocal = loc.idLocal WHERE ploc.idPesquisa = ? AND COALESCE(loc.ativo, 1) = 1 ORDER BY loc.local");
+            $stmtPLoc->execute([$filtroPesquisa]);
+            $locaisPesqFilt = $stmtPLoc->fetchAll();
+            if (empty($locaisPesqFilt)) {
+                $stmtPLoc2 = $pdo->prepare("SELECT DISTINCT loc.idLocal, loc.local, loc.regiao FROM cb_pesquisa_pesquisador pp JOIN cb_locais loc ON pp.idLocal = loc.idLocal WHERE pp.idPesquisa = ? AND COALESCE(loc.ativo, 1) = 1 ORDER BY loc.local");
+                $stmtPLoc2->execute([$filtroPesquisa]);
+                $locaisPesqFilt = $stmtPLoc2->fetchAll();
+            }
+            $locaisDisponiveis = $locaisPesqFilt;
+            $idsLocaisValidos = array_map(function($x) { return (int)$x['idLocal']; }, $locaisDisponiveis);
+            if ($filtroLocal > 0 && !in_array($filtroLocal, $idsLocaisValidos, true)) {
+                $filtroLocal = 0;
+            }
+
+            // 3. Veículos da pesquisa
+            $idsVeicPesq = [];
+            $stmtPV = $pdo->prepare("SELECT DISTINCT vp.idVeiculo FROM cb_veiculoPesquisado vp JOIN cb_pesquisa_pesquisador pp ON vp.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE pp.idPesquisa = ? AND vp.idVeiculo > 0");
+            $stmtPV->execute([$filtroPesquisa]);
+            foreach ($stmtPV->fetchAll(PDO::FETCH_COLUMN) as $vidP) {
+                $idsVeicPesq[(int)$vidP] = true;
+            }
+            if (!empty($idsVeicPesq)) {
+                $veiculosDisponiveis = array_values(array_filter($veiculosDisponiveis, function($v) use ($idsVeicPesq) {
+                    return isset($idsVeicPesq[(int)$v['idVeiculo']]);
+                }));
+            } elseif (!empty($pInfoFilt['tipoTransporte'])) {
+                $tpFilt = $pInfoFilt['tipoTransporte'];
+                $veiculosDisponiveis = array_values(array_filter($veiculosDisponiveis, function($v) use ($tpFilt) {
+                    return veiculoCorrespondeTipoTransporte($v['prefixo'] ?? '', $tpFilt);
+                }));
+            }
+            $idsVeicValidos = array_map(function($x) { return (int)$x['idVeiculo']; }, $veiculosDisponiveis);
+            if ($filtroVeiculo > 0 && !in_array($filtroVeiculo, $idsVeicValidos, true)) {
+                $filtroVeiculo = 0;
+            }
+
+            // 4. Período (data mínima e máxima) da pesquisa
+            $stmtPDt = $pdo->prepare("SELECT MIN(DATE(ct.dataHora)) as minDt, MAX(DATE(ct.dataHora)) as maxDt FROM cb_contagem ct JOIN cb_veiculoPesquisado vp ON ct.idVeiculoPesquisado = vp.idVeiculoPesquisado JOIN cb_pesquisa_pesquisador pp ON vp.idPesquisaPesquisador = pp.idPesquisaPesquisador WHERE pp.idPesquisa = ?");
+            $stmtPDt->execute([$filtroPesquisa]);
+            $pDtRow = $stmtPDt->fetch(PDO::FETCH_ASSOC);
+            $datasMin = array_filter([$pInfoFilt['dIni'] ?? '', $pDtRow['minDt'] ?? '']);
+            $datasMax = array_filter([$pInfoFilt['dFim'] ?? '', $pDtRow['maxDt'] ?? '']);
+            if (!empty($datasMin)) $pesqPeriodoMin = min($datasMin);
+            if (!empty($datasMax)) $pesqPeriodoMax = max($datasMax);
+            if ($pesqPeriodoMin !== '' && $pesqPeriodoMax !== '' && $pesqPeriodoMax < $pesqPeriodoMin) {
+                $pesqPeriodoMax = $pesqPeriodoMin;
+            }
+
+            // 5. Pesquisadores vinculados à pesquisa
+            if (!empty($usuariosPesquisadores)) {
+                $stmtPU = $pdo->prepare("SELECT idUsuario FROM cb_pesquisa_usuarios WHERE idPesquisa = ? UNION SELECT DISTINCT idUsuario FROM cb_pesquisa_pesquisador WHERE idPesquisa = ?");
+                $stmtPU->execute([$filtroPesquisa, $filtroPesquisa]);
+                $idsUsrPesq = array_flip(array_map('intval', $stmtPU->fetchAll(PDO::FETCH_COLUMN)));
+                $usuariosPesquisadores = array_values(array_filter($usuariosPesquisadores, function($u) use ($idsUsrPesq) {
+                    return isset($idsUsrPesq[(int)$u['idusuarios']]);
+                }));
+            }
+        }
+    } catch (\Exception $exFiltP) {}
+}
+
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -2819,7 +3726,7 @@ if (empty($empresasDisponiveis)) {
                             if ($isAdmin) {
                                 $roleLabel = 'Administrador';
                             } elseif ($isGerente) {
-                                $roleLabel = 'Gerente';
+                                $roleLabel = 'Coordenador';
                             } elseif (!empty($loggedCargo)) {
                                 $roleLabel = htmlspecialchars($loggedCargo);
                             }
@@ -2882,16 +3789,18 @@ if (empty($empresasDisponiveis)) {
 
             <!-- Navegação de Abas do Usuário -->
             <?php
-                $hasDashFilterParams = ($visaoAtiva === 'graficos' || isset($_GET['data_inicio']) || isset($_GET['data_fim']) || isset($_GET['hora_inicio']) || isset($_GET['hora_fim']) || isset($_GET['idEmpresa']) || isset($_GET['idLinha']) || isset($_GET['idVeiculo']) || isset($_GET['idLocal']) || isset($_GET['tipoOperacao']) || isset($_GET['idUsuario']) || (isset($_GET['tab']) && $_GET['tab'] === 'historico'));
-                $isDashActiveTab = ($hasDashFilterParams || ($isAdmin && !$sessaoAtiva && $_SERVER['REQUEST_METHOD'] !== 'POST' && (!isset($_GET['tab']) || $_GET['tab'] !== 'contador')));
+                $hasDashFilterParams = ($visaoAtiva === 'graficos' || isset($_GET['data_inicio']) || isset($_GET['data_fim']) || isset($_GET['hora_inicio']) || isset($_GET['hora_fim']) || isset($_GET['idPesquisa']) || isset($_GET['idEmpresa']) || isset($_GET['idLinha']) || isset($_GET['idVeiculo']) || isset($_GET['idLocal']) || isset($_GET['tipoOperacao']) || isset($_GET['idUsuario']) || (isset($_GET['tab']) && $_GET['tab'] === 'historico'));
+                $isDashActiveTab = ($isVisualizador || $isSupervisor || $hasDashFilterParams || ($isAdmin && !$sessaoAtiva && $_SERVER['REQUEST_METHOD'] !== 'POST' && (!isset($_GET['tab']) || $_GET['tab'] !== 'contador')));
             ?>
             <div class="tabs-navigation" style="margin: 20px 24px 0;">
+                <?php if (!$isVisualizador && !$isSupervisor): ?>
                 <button type="button" class="tab-btn <?php echo !$isDashActiveTab ? 'active' : ''; ?>" id="btn-tab-contador" onclick="switchUserTab('tab-contador', this)">
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="18" height="18">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
                     </svg>
                     Painel de Contagem
                 </button>
+                <?php endif; ?>
                 <button type="button" class="tab-btn <?php echo $isDashActiveTab ? 'active' : ''; ?>" id="btn-tab-historico" onclick="switchUserTab('tab-historico', this)">
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="18" height="18">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25" />
@@ -2936,6 +3845,7 @@ if (empty($empresasDisponiveis)) {
             <div class="dashboard-main-area" style="padding: 20px 14px;">
                 
                 <!-- ABA 1: PAINEL DO CONTADOR (SESSÃO ATIVA OU NOVO INÍCIO) -->
+                <?php if (!$isVisualizador && !$isSupervisor): ?>
                 <div id="user-tab-contador" class="user-tab-content" style="display: <?php echo !$isDashActiveTab ? 'block' : 'none'; ?>;">
                     <?php if (!$sessaoAtiva): ?>
                         <?php
@@ -2975,7 +3885,7 @@ if (empty($empresasDisponiveis)) {
                             <div id="admin-painel-mode-switcher" style="display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; align-items: center; background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 10px 14px;">
                                 <span style="font-size: 0.82rem; font-weight: 800; color: #475569; margin-right: 4px;">Modo no Painel:</span>
                                 <button type="button" id="btn-admin-modo-gerente" onclick="cbAlternarModoPainelAdmin('gerente')" style="padding: 8px 16px; border-radius: 8px; font-weight: 700; font-size: 0.84rem; cursor: pointer; border: 1.5px solid <?php echo ($adminModoInicial === 'gerente') ? '#0054A6' : '#cbd5e1'; ?>; background: <?php echo ($adminModoInicial === 'gerente') ? '#0054A6' : '#ffffff'; ?>; color: <?php echo ($adminModoInicial === 'gerente') ? '#ffffff' : '#475569'; ?>; display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s ease;">
-                                    📋 Criar Nova Pesquisa (Gerente)
+                                    📋 Criar Nova Pesquisa (Coordenador)
                                 </button>
                                 <button type="button" id="btn-admin-modo-pesquisador" onclick="cbAlternarModoPainelAdmin('pesquisador')" style="padding: 8px 16px; border-radius: 8px; font-weight: 700; font-size: 0.84rem; cursor: pointer; border: 1.5px solid <?php echo ($adminModoInicial === 'pesquisador') ? '#15803d' : '#cbd5e1'; ?>; background: <?php echo ($adminModoInicial === 'pesquisador') ? '#15803d' : '#ffffff'; ?>; color: <?php echo ($adminModoInicial === 'pesquisador') ? '#ffffff' : '#475569'; ?>; display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s ease;">
                                     ⏱️ Iniciar Contagem (Pesquisador)
@@ -2996,6 +3906,7 @@ if (empty($empresasDisponiveis)) {
                             <input type="hidden" name="action" value="criar_pesquisa_gerente">
                             <input type="hidden" name="viagem" id="gerente_input_viagem" value="">
                             <input type="hidden" name="tipoTransporte" id="gerente_input_tipoTransporte" value="stco">
+                            <input type="hidden" name="modoContagem" id="gerente_input_modoContagem" value="livre">
 
                             <!-- Resumo Compacto de Dados no Mobile -->
                             <div class="cb-mobile-dados-toggle cb-mobile-only">
@@ -3218,6 +4129,23 @@ if (empty($empresasDisponiveis)) {
                                                 </div>
                                             </div>
 
+                                            <!-- 5.1. MODO DE CONTAGEM DA PESQUISA -->
+                                            <div class="form-group-custom" style="margin-bottom: 16px;">
+                                                <label class="form-label-custom">
+                                                    <span>Modo de Contagem</span>
+                                                    <span class="required-star">*</span>
+                                                    <span style="font-weight: normal; font-size: 0.78rem; color: #64748b;">(Define se o pesquisador pode escolher ou fica travado em %)</span>
+                                                </label>
+                                                <div class="chips-flex-row">
+                                                    <button type="button" id="gerente-chip-modo-livre" class="chip-btn active chip-blue" onclick="cbSelectGerenteModoContagem('livre', this)">
+                                                        🔄 Livre (% ou Quantidade)
+                                                    </button>
+                                                    <button type="button" id="gerente-chip-modo-percentual" class="chip-btn" onclick="cbSelectGerenteModoContagem('percentual', this)">
+                                                        % Exclusivamente Percentual
+                                                    </button>
+                                                </div>
+                                            </div>
+
                                             <!-- 6. VEÍCULOS REGISTRADOS DA PESQUISA -->
                                             <div class="form-group-custom" style="margin-bottom: 16px;">
                                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
@@ -3294,6 +4222,52 @@ if (empty($empresasDisponiveis)) {
                                                             <span style="font-weight: 600;"><?php echo htmlspecialchars($uItem['nome'] ?? $uItem['login']); ?></span>
                                                         </label>
                                                     <?php endforeach; ?>
+                                                </div>
+                                            </div>
+
+                                            <!-- 8. SUPERVISORES VINCULADOS (OPCIONAL) -->
+                                            <div class="form-group-custom" style="margin-bottom: 16px;">
+                                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                                                    <label class="form-label-custom" style="margin-bottom: 0;">
+                                                        <span>Supervisores Vinculados</span>
+                                                        <span style="font-weight: normal; font-size: 0.78rem; color: #64748b;">(Opcional — vê dashboard da pesquisa e edita observações)</span>
+                                                    </label>
+                                                    <input type="text" placeholder="🔍 Buscar supervisor..." onkeyup="cbFiltrarOpcoesGerente('gerente-supervisores-box', this.value)" style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; width: 150px; outline: none;">
+                                                </div>
+                                                <div id="gerente-supervisores-box" style="border: 1.5px solid #cbd5e1; border-radius: 8px; max-height: 110px; overflow-y: auto; padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; background: #f8fafc;">
+                                                    <?php if (empty($usuariosSupervisoresCriacao)): ?>
+                                                        <span style="font-size: 0.8rem; color: #94a3b8; grid-column: 1 / -1;">Nenhum supervisor cadastrado.</span>
+                                                    <?php else: ?>
+                                                        <?php foreach ($usuariosSupervisoresCriacao as $supItem): ?>
+                                                            <label class="cb-gerente-chk-item" style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1e293b; background: #ffffff; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; cursor: pointer; user-select: none;">
+                                                                <input type="checkbox" name="supervisores[]" value="<?php echo (int)$supItem['idusuarios']; ?>" style="accent-color: #b45309; cursor: pointer;">
+                                                                <span style="font-weight: 600;"><?php echo htmlspecialchars($supItem['nome'] ?? $supItem['login']); ?></span>
+                                                            </label>
+                                                        <?php endforeach; ?>
+                                                    <?php endif; ?>
+                                                </div>
+                                            </div>
+
+                                            <!-- 9. VISUALIZADORES VINCULADOS (OPCIONAL) -->
+                                            <div class="form-group-custom" style="margin-bottom: 16px;">
+                                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                                                    <label class="form-label-custom" style="margin-bottom: 0;">
+                                                        <span>Visualizadores Vinculados</span>
+                                                        <span style="font-weight: normal; font-size: 0.78rem; color: #64748b;">(Opcional — define quais pesquisas o visualizador pode ver)</span>
+                                                    </label>
+                                                    <input type="text" placeholder="🔍 Buscar visualizador..." onkeyup="cbFiltrarOpcoesGerente('gerente-visualizadores-box', this.value)" style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; width: 150px; outline: none;">
+                                                </div>
+                                                <div id="gerente-visualizadores-box" style="border: 1.5px solid #cbd5e1; border-radius: 8px; max-height: 110px; overflow-y: auto; padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; background: #f8fafc;">
+                                                    <?php if (empty($usuariosVisualizadoresCriacao)): ?>
+                                                        <span style="font-size: 0.8rem; color: #94a3b8; grid-column: 1 / -1;">Nenhum visualizador cadastrado.</span>
+                                                    <?php else: ?>
+                                                        <?php foreach ($usuariosVisualizadoresCriacao as $visItem): ?>
+                                                            <label class="cb-gerente-chk-item" style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1e293b; background: #ffffff; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; cursor: pointer; user-select: none;">
+                                                                <input type="checkbox" name="visualizadores[]" value="<?php echo (int)$visItem['idusuarios']; ?>" style="accent-color: #0e7490; cursor: pointer;">
+                                                                <span style="font-weight: 600;"><?php echo htmlspecialchars($visItem['nome'] ?? $visItem['login']); ?></span>
+                                                            </label>
+                                                        <?php endforeach; ?>
+                                                    <?php endif; ?>
                                                 </div>
                                             </div>
 
@@ -3601,12 +4575,15 @@ if (empty($empresasDisponiveis)) {
                             </div>
 
                             <!-- BOTÃO PRINCIPAL DE INICIAR CONTAGEM (PESQUISADOR) -->
-                            <div style="margin-top: 20px;">
+                            <div style="margin-top: 20px; display: flex; flex-direction: column; gap: 10px;">
                                 <button type="submit" id="btn-iniciar-contagem" class="btn-iniciar-contagem-verde is-pendente" onclick="return tentarEntrarPainelContagem(event);">
                                     <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
                                         <path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11-6.86a1 1 0 0 0 0-1.72l-11-6.86a1 1 0 0 0-1.5.86z"/>
                                     </svg>
                                     <span>Iniciar Contagem</span>
+                                </button>
+                                <button type="button" id="btn-obs-geral-inicio" onclick="abrirModalObservacaoGeral()" style="width: 100%; padding: 11px 16px; border-radius: 12px; border: 1.5px solid #cbd5e1; background: #f8fafc; color: #1e293b; font-weight: 700; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: all 0.2s;">
+                                    <span>📝 Observação Geral (Ônibus Não Lançado)</span>
                                 </button>
                             </div>
                         </form>
@@ -3629,6 +4606,9 @@ if (empty($empresasDisponiveis)) {
                                     </div>
 
                                     <div class="session-header-actions" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                                        <button type="button" onclick="abrirModalObservacaoGeral()" style="background: #fefce8; color: #a16207; border: 1px solid #fde047; padding: 8px 14px; border-radius: 8px; font-weight: 700; font-size: 0.85rem; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: all 0.2s;">
+                                            📝 Observação Geral
+                                        </button>
                                         <!-- Botão Finalizar Contagem / Sair da Sessão -->
                                         <?php 
 $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessaoAtiva['idGerente'] === $usuarioId));
@@ -3758,6 +4738,16 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                                     }
                                                 ?>
                                             </strong>
+                                        </span>
+                                    </div>
+
+                                    <div class="session-info-item session-info-clickable" onclick="openAlterarLinhaVeiculoModal()" title="Clique para editar Condição do Tempo">
+                                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                                            <label style="margin:0; cursor: pointer;">Tempo</label>
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color: #2563eb;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                                        </div>
+                                        <span id="session-tempo-text" style="font-weight: 700; color: #0f172a;">
+                                            <?php echo htmlspecialchars(!empty($sessaoAtiva['condTempo']) ? $sessaoAtiva['condTempo'] : 'Bom'); ?>
                                         </span>
                                     </div>
 
@@ -4034,7 +5024,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                                                     data-id="<?php echo $regIdCont; ?>"
                                                                     data-obs="<?php echo htmlspecialchars($obsSessTxt, ENT_QUOTES, 'UTF-8'); ?>"
                                                                     data-hora="<?php echo htmlspecialchars($regHora, ENT_QUOTES, 'UTF-8'); ?>"
-                                                                    data-veiculo="<?php echo htmlspecialchars($regVeic, ENT_QUOTES, 'UTF-8'); ?>"
+                                                                    data-veiculo="<?php echo htmlspecialchars($regVeic, ENT_QUOTES, 'UTF-8'); ?>" data-tipo-transporte="<?php echo htmlspecialchars($sessaoAtiva['tipoTransporte'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" data-tipo-contagem="<?php echo htmlspecialchars($sessaoAtiva['tipoContagem'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
                                                                     title="<?php echo $temObsSess ? htmlspecialchars('Observação: ' . $obsSessTxt) : 'Adicionar observação a este registro'; ?>"
                                                                     style="background: <?php echo $temObsSess ? '#eff6ff' : '#f8fafc'; ?>; color: <?php echo $temObsSess ? '#1d4ed8' : '#475569'; ?>; border: 1.5px solid <?php echo $temObsSess ? '#93c5fd' : '#cbd5e1'; ?>; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.8rem; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: all 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.04);">
                                                                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -4055,6 +5045,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                         </div>
                     <?php endif; ?>
                 </div>
+                <?php endif; ?>
 
                 <!-- ABA 2: MEU HISTÓRICO COMPLETO DE CONTAGENS (NOVO DESIGN) -->
                 <div id="user-tab-historico" class="user-tab-content" style="display: <?php echo $isDashActiveTab ? 'block' : 'none'; ?>;">
@@ -4087,13 +5078,13 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                             <!-- Data início -->
                                             <div onclick="triggerInputPicker(this, event)" class="filter-box-clickable" style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 10px; background: #ffffff; min-width: 140px; display: flex; flex-direction: column; cursor: pointer; transition: all 0.2s ease;">
                                                 <label style="font-size: 0.7rem; color: #475569; font-weight: 700; line-height: 1; pointer-events: none; cursor: pointer; user-select: none;">Data de início</label>
-                                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" onchange="this.form.submit()" onclick="if(typeof this.showPicker==='function'){try{this.showPicker();}catch(e){}}" style="border: none; outline: none; background: transparent; font-size: 0.84rem; font-weight: 700; color: #1e293b; width: 100%; margin-top: 2px; cursor: pointer;">
+                                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> onchange="this.form.submit()" onclick="if(typeof this.showPicker==='function'){try{this.showPicker();}catch(e){}}" style="border: none; outline: none; background: transparent; font-size: 0.84rem; font-weight: 700; color: #1e293b; width: 100%; margin-top: 2px; cursor: pointer;">
                                             </div>
 
                                             <!-- Data fim -->
                                             <div onclick="triggerInputPicker(this, event)" class="filter-box-clickable" style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 10px; background: #ffffff; min-width: 140px; display: flex; flex-direction: column; cursor: pointer; transition: all 0.2s ease;">
                                                 <label style="font-size: 0.7rem; color: #475569; font-weight: 700; line-height: 1; pointer-events: none; cursor: pointer; user-select: none;">Data de fim</label>
-                                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" onchange="this.form.submit()" onclick="if(typeof this.showPicker==='function'){try{this.showPicker();}catch(e){}}" style="border: none; outline: none; background: transparent; font-size: 0.84rem; font-weight: 700; color: #1e293b; width: 100%; margin-top: 2px; cursor: pointer;">
+                                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> onchange="this.form.submit()" onclick="if(typeof this.showPicker==='function'){try{this.showPicker();}catch(e){}}" style="border: none; outline: none; background: transparent; font-size: 0.84rem; font-weight: 700; color: #1e293b; width: 100%; margin-top: 2px; cursor: pointer;">
                                             </div>
 
                                         </div>
@@ -4134,6 +5125,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         </div>
                                     </div>
 
+                                    <?php if (!$isVisualizador && !$isSupervisor): ?>
                                     <!-- GROUP 4: EMPRESA -->
                                     <div style="display: flex; flex-direction: column; gap: 4px; min-width: 140px; flex: 1;">
                                         <span onclick="triggerInputPicker(this.nextElementSibling, event)" style="font-weight: 800; font-size: 0.82rem; color: #1e3a8a; cursor: pointer; user-select: none;">Empresa</span>
@@ -4163,6 +5155,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                             </select>
                                         </div>
                                     </div>
+                                    <?php endif; ?>
 
                                     <!-- GROUP 5: VEÍCULO -->
                                     <div style="display: flex; flex-direction: column; gap: 4px; min-width: 130px; flex: 1;">
@@ -4208,7 +5201,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         </div>
                                     </div>
 
-                                    <?php if ($canViewAllContagens): ?>
+                                    <?php if ($canViewAllContagens && !$isVisualizador && !$isSupervisor): ?>
                                     <!-- GROUP 8: PESQUISADOR / USUÁRIO (GERENTE E ADMIN) -->
                                     <div style="display: flex; flex-direction: column; gap: 4px; min-width: 170px; flex: 1;">
                                         <span onclick="triggerInputPicker(this.nextElementSibling, event)" style="font-weight: 800; font-size: 0.82rem; color: #1e3a8a; cursor: pointer; user-select: none;">Pesquisador / Usuário</span>
@@ -4302,8 +5295,14 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                 <p style="margin: 2px 0 0; font-size: 0.8rem; color: #64748b;">Detalhamento operacional por data, horário, empresa, local, linha e veículo com totais para repasse</p>
                             </div>
                             <div class="dash-export-actions-wrap" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; box-sizing: border-box;">
-                                <?php if ($isAdmin || $isGerente): ?>
-                                <!-- BOTÃO VER GRÁFICOS NO TOPO DA TABELA (ADMIN E GERENTE) -->
+                                <?php if ($isAdmin || $isGerente || $isSupervisor): ?>
+                                <!-- BOTÃO CRIAR NOVO REGISTRO MANUAL (ADMIN, GERENTE E SUPERVISOR) -->
+                                <button type="button" onclick="abrirModalCriarRegistroSuperior()" style="background: #059669; color: #ffffff; border: none; padding: 7px 14px; border-radius: 10px; font-weight: 700; font-size: 0.8rem; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 6px rgba(5,150,105,0.25); transition: all 0.15s ease; white-space: nowrap;" onmouseover="this.style.background='#047857'" onmouseout="this.style.background='#059669'" title="Criar registro manualmente em uma pesquisa">
+                                    <span>➕ Novo Registro</span>
+                                </button>
+                                <?php endif; ?>
+                                <?php if ($isAdmin || $isVisualizador || $isGerente): ?>
+                                <!-- BOTÃO VER GRÁFICOS NO TOPO DA TABELA (ADMIN, COORDENADOR E VISUALIZADOR) -->
                                 <button type="button" onclick="openChartContainer()" style="background: #2563eb; color: #ffffff; border: none; padding: 7px 14px; border-radius: 10px; font-weight: 700; font-size: 0.8rem; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 6px rgba(37,99,235,0.25); transition: all 0.15s ease; white-space: nowrap;" onmouseover="this.style.background='#1d4ed8'" onmouseout="this.style.background='#2563eb'" title="Visualizar os dados em formato de gráfico">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path><path d="M22 12A10 10 0 0 0 12 2v10z"></path></svg>
                                     <span>Ver Gráficos</span>
@@ -4333,7 +5332,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                 </div>
                             </div>
                         </div>
-                        <?php if ($isAdmin || $isGerente): ?>
+                        <?php if ($isAdmin || $isGerente || $isVisualizador || $isSupervisor): ?>
                         <div style="display: flex; gap: 10px; margin: 14px 16px 6px; align-items: center; flex-wrap: wrap;">
     <button type="button" id="btn-visao-normal" onclick="cbAlternarVisaoDashboard('normal')" style="padding: 8px 16px; border-radius: 8px; font-weight: 700; font-size: 0.84rem; cursor: pointer; border: 1.5px solid #2563eb; background: #2563eb; color: #ffffff; display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s ease;">
         📄 Visão Normal (Lançamentos)
@@ -4364,14 +5363,14 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         <?php if ($canViewAllContagens): ?>
                                             <th style="padding: 10px 8px; text-align: left;">Pesquisador</th>
                                         <?php endif; ?>
-                                        <?php if ($isAdmin): ?>
+                                        <?php if ($isAdmin || $isGerente || $isSupervisor): ?>
                                             <th style="padding: 10px 8px; text-align: center; width: 85px;">Editar</th>
                                         <?php endif; ?>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     <?php if (empty($dadosTabelaLinhaVeiculoDataHora)): ?>
-                                        <tr><td colspan="<?php echo ($canViewAllContagens ? 13 : 12) + ($isAdmin ? 1 : 0); ?>" style="text-align: center; padding: 30px; color: #94a3b8;">Nenhum registro localizado para os filtros selecionados.</td></tr>
+                                        <tr><td colspan="<?php echo ($canViewAllContagens ? 13 : 12) + (($isAdmin || $isGerente || $isSupervisor) ? 1 : 0); ?>" style="text-align: center; padding: 30px; color: #94a3b8;">Nenhum registro localizado para os filtros selecionados.</td></tr>
                                     <?php else: ?>
                                         <?php foreach ($dadosTabelaLinhaVeiculoDataHora as $row): 
                                             $emb = (int)$row['embarques'];
@@ -4451,7 +5450,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                                         </span>
                                                     </td>
                                                 <?php endif; ?>
-                                                <?php if ($isAdmin): ?>
+                                                <?php if ($isAdmin || $isGerente || $isSupervisor): ?>
                                                     <td style="padding: 10px 8px; text-align: center; white-space: nowrap;">
                                                         <div style="position: relative; display: inline-flex; vertical-align: middle;">
                                                             <button type="button" 
@@ -4466,6 +5465,11 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                                                     data-pax="<?php echo $pax; ?>"
                                                                     data-ocup="<?php echo $ocup; ?>"
                                                                     data-obs="<?php echo htmlspecialchars($obsText); ?>"
+                                                                    data-obs-tipo-erro="<?php echo htmlspecialchars((string)($row['obs_tipo_erro'] ?? '')); ?>"
+                                                                    data-obs-novo-veiculo="<?php echo (int)($row['obs_novo_id_veiculo'] ?? 0); ?>"
+                                                                    data-obs-novo-veiculo-prefixo="<?php echo htmlspecialchars(!empty($row['obsNovoVeiculoPrefixo']) ? formatarNumeroVeiculo($row['obsNovoVeiculoPrefixo']) : ''); ?>"
+                                                                    data-obs-nova-qtd="<?php echo ($row['obs_nova_quantidade'] !== null && $row['obs_nova_quantidade'] !== '') ? (int)$row['obs_nova_quantidade'] : ''; ?>"
+                                                                    data-obs-status="<?php echo htmlspecialchars((string)($row['obs_status'] ?? '')); ?>"
                                                                     data-datahora="<?php echo $dataHoraRow; ?>"
                                                                     data-linha="<?php echo $linhaRow; ?>"
                                                                     data-local="<?php echo $localRow; ?>"
@@ -4504,7 +5508,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         <?php if ($canViewAllContagens): ?>
                                             <td style="padding: 14px 10px; text-align: center; color: #64748b;">—</td>
                                         <?php endif; ?>
-                                        <?php if ($isAdmin): ?>
+                                        <?php if ($isAdmin || $isGerente || $isSupervisor): ?>
                                             <td style="padding: 14px 10px; text-align: center; color: #64748b;">—</td>
                                         <?php endif; ?>
                                     </tr>
@@ -4520,14 +5524,14 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 <!-- NA VISÃO POR PESQUISA: NÃO APARECE O      -->
 <!-- PESQUISADOR, APENAS O GERENTE!             -->
 <!-- ========================================== -->
-<?php if ($isAdmin || $isGerente): ?>
+<?php if ($isAdmin || $isGerente || $isVisualizador || $isSupervisor): ?>
 <div id="wrap-tabela-pesquisas" style="display: none; padding: 10px 12px 16px;">
     <div style="overflow-x: auto;">
         <table class="apps-table dash-fullfit-table" id="tbl-pesquisas" style="width: 100%; table-layout: auto; border-collapse: collapse; font-size: 0.85rem;">
             <thead>
                 <tr style="border-bottom: 2px solid #e2e8f0; color: #475569; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.3px;">
                     <th style="padding: 10px 8px; text-align: left;">Pesquisa</th>
-                    <th style="padding: 10px 8px; text-align: left; color: #0284c7;">Gerente</th>
+                    <th style="padding: 10px 8px; text-align: left; color: #0284c7;">Coordenador</th>
                     <th style="padding: 10px 8px; text-align: left;">Linhas</th>
                     <th style="padding: 10px 8px; text-align: left;">Locais</th>
                     <th style="padding: 10px 7px; text-align: center;">Transporte</th>
@@ -4544,7 +5548,15 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     <?php foreach ($dadosTabelaPesquisas as $pRow): ?>
                         <tr style="border-bottom: 1px solid #f1f5f9;">
                             <td style="padding: 10px 8px; font-weight: 700; color: #0f172a;">
-                                <?php echo htmlspecialchars($pRow['pesquisaNome']); ?>
+                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                    <span><?php echo htmlspecialchars($pRow['pesquisaNome']); ?></span>
+                                    <?php if (($isAdmin || $isGerente || $isSupervisor) && !empty($pRow['obsGeraisPendentes'])): ?>
+                                        <button type="button" onclick="abrirModalObsGeraisPesquisa(<?php echo (int)$pRow['idPesquisa']; ?>)" title="Há observação(ões) geral(is) pendente(s) para criar registro" style="display: inline-flex; align-items: center; gap: 5px; background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; border-radius: 999px; padding: 2px 8px; font-size: 0.72rem; font-weight: 800; cursor: pointer;">
+                                            <span style="width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block; animation: pulseDotObs 2s infinite;"></span>
+                                            <span><?php echo (int)$pRow['obsGeraisPendentes']; ?> Obs. Geral</span>
+                                        </button>
+                                    <?php endif; ?>
+                                </div>
                                 <div style="font-size: 0.74rem; color: #94a3b8; font-weight: normal;">ID #<?php echo $pRow['idPesquisa']; ?></div>
                             </td>
                             <td style="padding: 10px 8px; font-weight: 700; color: #0284c7;">
@@ -4579,7 +5591,12 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                     <button type="button" onclick="abrirModalRegistrosPesquisa(<?php echo (int)$pRow['idPesquisa']; ?>)" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 0.76rem; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Mostrar todos os lançamentos desta pesquisa">
                                         🔍 Ver Registros
                                     </button>
-                                    <?php if ($pRow['pesquisaStatus'] === 'em_andamento' && ($isAdmin || (int)$pRow['idGerente'] === $usuarioId)): ?>
+                                    <?php if ($isAdmin || ($isGerente && (int)$pRow['idGerente'] === $usuarioId)): ?>
+                                        <button type="button" onclick="abrirModalEditarVinculosPesquisa(<?php echo (int)$pRow['idPesquisa']; ?>)" style="background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 0.76rem; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Editar pesquisadores, supervisores e visualizadores vinculados">
+                                            👥 Vínculos
+                                        </button>
+                                    <?php endif; ?>
+                                    <?php if ($pRow['pesquisaStatus'] === 'em_andamento' && ($isAdmin || ($isGerente && (int)$pRow['idGerente'] === $usuarioId))): ?>
                                         <form method="POST" action="index.php" style="display: inline-block; margin: 0;" onsubmit="return confirm('Deseja realmente FINALIZAR a pesquisa \'<?php echo addslashes($pRow['pesquisaNome']); ?>\'?');">
                                             <input type="hidden" name="action" value="finalizar_pesquisa_gerente">
                                             <input type="hidden" name="idPesquisa" value="<?php echo $pRow['idPesquisa']; ?>">
@@ -4600,8 +5617,8 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 <?php endif; ?>
                     </div>
 
-                    <!-- CONTAINER DE GRÁFICOS (SUBSTITUI A TABELA QUANDO O BOTÃO É PRESSIONADO - ADMIN E GERENTE) -->
-                    <?php if ($isAdmin || $isGerente): ?>
+                    <!-- CONTAINER DE GRÁFICOS (SUBSTITUI A TABELA QUANDO O BOTÃO É PRESSIONADO - ADMIN, COORDENADOR E VISUALIZADOR) -->
+                    <?php if ($isAdmin || $isVisualizador || $isGerente): ?>
                     <div id="container-dash-charts" class="dash-table-card panel-card" style="<?php echo ($visaoAtiva === 'graficos') ? 'display: block;' : 'display: none;'; ?> margin-bottom: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 4px 16px rgba(0,0,0,0.04); overflow: hidden;">
                         
                         <!-- Header da Área de Gráficos -->
@@ -4689,7 +5706,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                     <div style="display: flex; flex-direction: column; gap: 4px;">
                                         <label style="font-weight: 700; font-size: 0.78rem; color: #1e3a8a;">📋 Pesquisa</label>
                                         <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 8px; background: #ffffff; height: 38px; display: flex; align-items: center;">
-                                            <select name="idPesquisa" id="side_select_idPesquisa" style="border: none; outline: none; background: transparent; font-size: 0.8rem; font-weight: 600; color: #1e293b; width: 100%; cursor: pointer;">
+                                            <select name="idPesquisa" id="side_select_idPesquisa" onchange="this.form.submit()" style="border: none; outline: none; background: transparent; font-size: 0.8rem; font-weight: 600; color: #1e293b; width: 100%; cursor: pointer;">
                                                 <option value="">Todas as Pesquisas</option>
                                                 <?php foreach ($pesquisasFiltroDisponiveis as $pf): ?>
                                                     <option value="<?php echo (int)$pf['idPesquisa']; ?>" <?php echo ($filtroPesquisa == $pf['idPesquisa']) ? 'selected' : ''; ?>>
@@ -4706,11 +5723,11 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         <div style="display: flex; gap: 6px; align-items: center;">
                                              <div style="flex: 1; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; background: #ffffff;">
                                                 <span style="font-size: 0.64rem; color: #64748b; font-weight: 700; display: block;">Início</span>
-                                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" style="border: none; outline: none; background: transparent; font-size: 0.78rem; font-weight: 600; color: #1e293b; width: 100%;">
+                                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> style="border: none; outline: none; background: transparent; font-size: 0.78rem; font-weight: 600; color: #1e293b; width: 100%;">
                                             </div>
                                             <div style="flex: 1; border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 8px; background: #ffffff;">
                                                 <span style="font-size: 0.64rem; color: #64748b; font-weight: 700; display: block;">Fim</span>
-                                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" style="border: none; outline: none; background: transparent; font-size: 0.78rem; font-weight: 600; color: #1e293b; width: 100%;">
+                                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> style="border: none; outline: none; background: transparent; font-size: 0.78rem; font-weight: 600; color: #1e293b; width: 100%;">
                                             </div>
                                         </div>
                                     </div>
@@ -4730,6 +5747,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                         </div>
                                     </div>
 
+                                    <?php if (!$isVisualizador && !$isSupervisor): ?>
                                     <!-- 3. Linha (Seleção única para Pizza) -->
                                     <div id="side-filter-group-linha-single" style="display: <?php echo ($graficoTipoAtivo === 'bar' || $graficoTipoAtivo === 'line') ? 'none' : 'flex'; ?>; flex-direction: column; gap: 4px;">
                                         <label style="font-weight: 700; font-size: 0.78rem; color: #1e3a8a;">🚌 Linha</label>
@@ -4774,6 +5792,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                             💡 Escolha as linhas a comparar. Se nenhuma for marcada, exibe as linhas com maior fluxo.
                                         </div>
                                     </div>
+                                    <?php endif; ?>
 
                                     <!-- 4. Local (Exibido para o Gráfico de Passageiros por Horário) -->
                                     <div id="side-filter-group-local" style="display: <?php echo ($graficoTipoAtivo === 'line') ? 'flex' : 'none'; ?>; flex-direction: column; gap: 4px;">
@@ -5074,13 +6093,36 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" width="22" height="22" style="color: #2563eb;">
                         <path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10" />
                     </svg>
-                    Alterar Dados da Sessão (Veículo e Turno)
+                    Alterar Dados da Sessão (Linha, Veículo, Tempo e Turno)
                 </div>
                 <button type="button" onclick="closeAlterarLinhaVeiculoModal()" style="background: none; border: none; font-size: 1.5rem; color: #94a3b8; cursor: pointer;">&times;</button>
             </div>
 
             <form id="alterarLinhaVeiculoForm" onsubmit="submitAlterarLinhaVeiculo(event)">
-                <input type="hidden" id="editIdLinha" value="<?php echo ($sessaoAtiva ? $sessaoAtiva['idLinha'] : ''); ?>">
+                <?php
+                    $linhasSessaoAtiva = $linhasDisponiveis;
+                    if ($sessaoAtiva) {
+                        try {
+                            $idPesqSessModal = (int)($sessaoAtiva['idPesquisa'] ?? $sessaoAtiva['idContagem'] ?? 0);
+                            if ($idPesqSessModal > 0) {
+                                $stmtLSess = $pdo->prepare("SELECT l.idLinha, l.numero, l.descricao FROM cb_pesquisa_linhas pl JOIN cb_linha l ON pl.idLinha = l.idLinha WHERE pl.idPesquisa = ? AND l.ativo = 1 ORDER BY l.numero ASC");
+                                $stmtLSess->execute([$idPesqSessModal]);
+                                $resLSess = $stmtLSess->fetchAll(PDO::FETCH_ASSOC);
+                                if (!empty($resLSess)) $linhasSessaoAtiva = $resLSess;
+                            }
+                        } catch (\Exception $exLS) {}
+                    }
+                ?>
+                <div style="margin-bottom: 16px;">
+                    <label style="font-weight: 600; font-size: 0.88rem; color: #334155; display: block; margin-bottom: 6px;">Linha da Pesquisa <span style="color: #dc2626;">*</span>:</label>
+                    <select id="editIdLinha" required class="form-select-custom" style="width: 100%; padding: 10px 14px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-weight: 700; font-size: 0.92rem; color: #000000; background: #ffffff; cursor: pointer; outline: none;">
+                        <?php foreach ($linhasSessaoAtiva as $lsOpt): ?>
+                            <option value="<?php echo (int)$lsOpt['idLinha']; ?>" <?php echo ($sessaoAtiva && (int)$sessaoAtiva['idLinha'] === (int)$lsOpt['idLinha']) ? 'selected' : ''; ?>>
+                                <?php echo htmlspecialchars(!empty($lsOpt['numero']) ? ($lsOpt['numero'] . (!empty($lsOpt['descricao']) ? ' - ' . $lsOpt['descricao'] : '')) : ('Linha #' . $lsOpt['idLinha'])); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
 
                 <div style="margin-bottom: 16px;">
                     <label style="font-weight: 600; font-size: 0.88rem; color: #334155; display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
@@ -5100,6 +6142,17 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                 <?php echo htmlspecialchars(formatarNumeroVeiculo($v['prefixo'])); ?> <?php echo !empty($v['placa']) ? '('.htmlspecialchars($v['placa']).')' : ''; ?>
                             </option>
                         <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div style="margin-bottom: 16px;">
+                    <label style="font-weight: 600; font-size: 0.88rem; color: #334155; display: block; margin-bottom: 6px;">Condição do Tempo <span style="color: #dc2626;">*</span>:</label>
+                    <select id="editCondTempo" required class="form-select-custom" style="width: 100%; padding: 10px 14px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-weight: 700; font-size: 0.92rem; color: #000000; background: #ffffff; cursor: pointer; outline: none;">
+                        <?php $tempoAtivModal = $sessaoAtiva['condTempo'] ?? 'Bom'; ?>
+                        <option value="Bom" <?php echo (strcasecmp($tempoAtivModal, 'Bom') === 0) ? 'selected' : ''; ?>>☀️ Bom</option>
+                        <option value="Nublado" <?php echo (strcasecmp($tempoAtivModal, 'Nublado') === 0) ? 'selected' : ''; ?>>☁️ Nublado</option>
+                        <option value="Chuva Leve" <?php echo (strcasecmp($tempoAtivModal, 'Chuva Leve') === 0) ? 'selected' : ''; ?>>🌦️ Chuva Leve</option>
+                        <option value="Chuva Densa" <?php echo (strcasecmp($tempoAtivModal, 'Chuva Densa') === 0) ? 'selected' : ''; ?>>⛈️ Chuva Densa</option>
                     </select>
                 </div>
 
@@ -5308,7 +6361,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                                                 data-id="<?php echo $regIdContExp; ?>"
                                                 data-obs="<?php echo htmlspecialchars($obsSessTxtExp, ENT_QUOTES, 'UTF-8'); ?>"
                                                 data-hora="<?php echo htmlspecialchars($regHoraExp, ENT_QUOTES, 'UTF-8'); ?>"
-                                                data-veiculo="<?php echo htmlspecialchars($regVeicExp, ENT_QUOTES, 'UTF-8'); ?>"
+                                                data-veiculo="<?php echo htmlspecialchars($regVeicExp, ENT_QUOTES, 'UTF-8'); ?>" data-tipo-transporte="<?php echo htmlspecialchars($sessaoAtiva['tipoTransporte'] ?? '', ENT_QUOTES, 'UTF-8'); ?>" data-tipo-contagem="<?php echo htmlspecialchars($sessaoAtiva['tipoContagem'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
                                                 title="<?php echo $temObsSessExp ? htmlspecialchars('Observação: ' . $obsSessTxtExp) : 'Adicionar observação a este registro'; ?>"
                                                 style="background: <?php echo $temObsSessExp ? '#eff6ff' : '#f8fafc'; ?>; color: <?php echo $temObsSessExp ? '#1d4ed8' : '#475569'; ?>; border: 1.5px solid <?php echo $temObsSessExp ? '#93c5fd' : '#cbd5e1'; ?>; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 0.82rem; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: all 0.2s;">
                                             <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -5358,12 +6411,52 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     <div><strong>Veículo:</strong> <span id="modalObsInfoVeiculo" style="color: #0f172a; font-weight: 700;">-</span></div>
                 </div>
 
-                <label style="display: block; font-weight: 700; font-size: 0.88rem; color: #1e293b; margin-bottom: 6px;">
-                    Escreva a observação:
+                <label for="modalObsTipoErro" style="display: block; font-weight: 700; font-size: 0.88rem; color: #1e293b; margin-bottom: 6px;">
+                    Tipo de Erro / Solicitação <span style="color: #dc2626;">*</span>
                 </label>
-                <textarea id="modalObsTexto" rows="4" placeholder="Descreva aqui qualquer observação, ajuste ou detalhe referente a este registro de contagem..." style="width: 100%; padding: 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 0.9rem; outline: none; box-sizing: border-box; resize: vertical; font-family: inherit; transition: all 0.2s;" onfocus="this.style.borderColor='#2563eb';" onblur="this.style.borderColor='#cbd5e1';"></textarea>
+                <select id="modalObsTipoErro" onchange="aoMudarTipoErroObsSessao()" style="width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 0.9rem; font-weight: 700; color: #0f172a; background: #ffffff; margin-bottom: 12px; outline: none;">
+                    <option value="">-- Selecione o tipo de erro --</option>
+                    <option value="veiculo">🚌 Erro no Veículo</option>
+                    <option value="quantidade">👥 Erro na Quantidade / Ocupação</option>
+                    <option value="ambos">🚌👥 Erro no Veículo e na Quantidade</option>
+                </select>
+
+                <div id="wrapObsNovoVeiculo" style="display: none; margin-bottom: 12px;">
+                    <label for="modalObsNovoVeiculo" style="display: block; font-weight: 700; font-size: 0.85rem; color: #1e3a8a; margin-bottom: 6px;">
+                        Escolha o Veículo Correto:
+                    </label>
+                    <select id="modalObsNovoVeiculo" style="width: 100%; padding: 10px 12px; border: 1.5px solid #93c5fd; border-radius: 10px; font-size: 0.88rem; font-weight: 700; color: #0f172a; background: #ffffff; outline: none;">
+                        <option value="">-- Selecione o veículo --</option>
+                        <?php foreach ($veiculosDisponiveis as $veicObsOpt): ?>
+                            <option value="<?php echo (int)$veicObsOpt['idVeiculo']; ?>" data-prefixo="<?php echo htmlspecialchars(formatarNumeroVeiculo($veicObsOpt['prefixo'])); ?>">
+                                🚌 <?php echo htmlspecialchars(formatarNumeroVeiculo($veicObsOpt['prefixo'])); ?><?php echo !empty($veicObsOpt['placa']) ? ' - ' . htmlspecialchars($veicObsOpt['placa']) : ''; ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div id="wrapObsNovaQuantidade" style="display: none; margin-bottom: 12px;">
+                    <label id="lblObsNovaQtd" for="modalObsNovaQtdInput" style="display: block; font-weight: 700; font-size: 0.85rem; color: #1e3a8a; margin-bottom: 6px;">
+                        Informe a Quantidade / Ocupação Correta:
+                    </label>
+                    <div id="wrapObsPctButtons" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(0, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">0% (0)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(13, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">15% (13)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(30, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">35% (30)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(42, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">50% (42)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(54, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">65% (54)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(82, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">100% (82)</button>
+                        <button type="button" class="obs-pct-btn" onclick="cbSelecionarPctObsSessao(100, this)" style="padding:6px 10px;border:1.5px solid #cbd5e1;border-radius:8px;background:#f8fafc;font-weight:700;font-size:0.78rem;cursor:pointer;">120% (100)</button>
+                    </div>
+                    <input type="number" id="modalObsNovaQtdInput" min="0" placeholder="Digite a quantidade de passageiros..." style="width: 100%; padding: 10px 12px; border: 1.5px solid #93c5fd; border-radius: 10px; font-size: 0.9rem; font-weight: 700; box-sizing: border-box; outline: none;">
+                </div>
+
+                <label for="modalObsTexto" style="display: block; font-weight: 600; font-size: 0.82rem; color: #475569; margin-bottom: 4px;">
+                    Detalhe adicional (opcional):
+                </label>
+                <textarea id="modalObsTexto" rows="2" placeholder="Opcional: adicione um breve motivo..." style="width: 100%; padding: 10px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 0.86rem; outline: none; box-sizing: border-box; resize: vertical; font-family: inherit;"></textarea>
                 <div style="margin-top: 6px; font-size: 0.76rem; color: #64748b;">
-                    💡 Esta observação ficará gravada no banco e sinalizará com uma bolinha vermelha para os administradores no dashboard.
+                    💡 A solicitação será enviada aos superiores para aceitar ou rejeitar a alteração.
                 </div>
             </div>
 
@@ -5401,9 +6494,20 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                 
                 <div id="modalEditDashObsBox" style="display: none; background: #fff1f2; border: 1.5px solid #fecdd3; border-left: 5px solid #ef4444; border-radius: 10px; padding: 12px 14px;">
                     <div style="display: flex; align-items: center; gap: 6px; font-weight: 700; color: #9f1239; font-size: 0.84rem; margin-bottom: 4px;">
-                        <span>📌 Observação deste registro:</span>
+                        <span>📌 Observação / Solicitação deste registro:</span>
                     </div>
                     <div id="modalEditDashObsTexto" style="color: #881337; font-size: 0.88rem; line-height: 1.45; word-break: break-word;"></div>
+                    <div id="modalEditDashAprovarRejeitarBox" style="display: none; margin-top: 12px; padding-top: 10px; border-top: 1px dashed #fda4af;">
+                        <div id="modalEditDashPropostaResumo" style="font-size: 0.84rem; font-weight: 700; color: #0f172a; background: #ffffff; border: 1px solid #fecdd3; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px;"></div>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <button type="button" onclick="decidirObsRegistroDash('aceitar')" style="flex: 1; background: #16a34a; color: #ffffff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 700; font-size: 0.84rem; cursor: pointer;">
+                                ✅ Aceitar Mudança
+                            </button>
+                            <button type="button" onclick="decidirObsRegistroDash('rejeitar')" style="flex: 1; background: #dc2626; color: #ffffff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 700; font-size: 0.84rem; cursor: pointer;">
+                                ❌ Rejeitar Mudança
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; font-size: 0.82rem; color: #475569; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
@@ -5413,6 +6517,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     <div style="grid-column: span 2;"><strong style="color: #1e293b;">Local:</strong> <span id="modalEditDashInfoLocal">-</span></div>
                 </div>
 
+                <div id="modalEditDashAdminFields" style="display: flex; flex-direction: column; gap: 16px;">
                 <div>
                     <label style="display: block; font-weight: 700; font-size: 0.88rem; color: #1e293b; margin-bottom: 6px;">
                         Ocupação Estimada (%)
@@ -5452,6 +6557,18 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                         <span id="modalEditDashEmpresaBadge" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; padding: 2px 8px; border-radius: 6px; font-weight: 700;">-</span>
                     </div>
                 </div>
+                </div>
+
+                <div id="modalEditDashObsEditWrap" style="border-top: 1px dashed #cbd5e1; padding-top: 12px; <?php echo ($isSupervisor && !$isAdmin && !$isGerente) ? '' : 'display: none;'; ?>">
+                    <label for="modalEditDashObsInput" style="display: block; font-weight: 700; font-size: 0.88rem; color: #1e293b; margin-bottom: 6px;">
+                        Observação do Registro
+                    </label>
+                    <textarea id="modalEditDashObsInput" rows="3" placeholder="Digite ou edite a observação deste registro..." style="width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 0.88rem; font-family: inherit; color: #0f172a; outline: none; resize: vertical;"></textarea>
+                    <label style="display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 0.82rem; font-weight: 600; color: #334155; cursor: pointer;">
+                        <input type="checkbox" id="modalEditDashObsResolvida" style="accent-color: #2563eb; width: 16px; height: 16px;">
+                        <span>Marcar observação como resolvida</span>
+                    </label>
+                </div>
 
             </div>
 
@@ -5459,7 +6576,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                 <button type="button" onclick="fecharModalEdicaoDashboard()" style="padding: 10px 18px; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; border-radius: 10px; font-weight: 600; font-size: 0.88rem; cursor: pointer;">
                     Cancelar
                 </button>
-                <button type="button" onclick="solicitarConfirmacaoEdicaoDash()" style="padding: 10px 22px; border: none; background: #2563eb; color: #ffffff; border-radius: 10px; font-weight: 700; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 12px rgba(37,99,235,0.25);">
+                <button type="button" id="btnSalvarEditDashModal" onclick="solicitarConfirmacaoEdicaoDash()" style="padding: 10px 22px; border: none; background: #2563eb; color: #ffffff; border-radius: 10px; font-weight: 700; font-size: 0.88rem; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 4px 12px rgba(37,99,235,0.25);">
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="20 6 9 17 4 12"></polyline>
                     </svg>
@@ -5526,8 +6643,8 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                         <div>
                             <label style="display: block; font-weight: 700; font-size: 0.8rem; color: #1e3a8a; margin-bottom: 5px;">📅 Período (Data início e fim)</label>
                             <div style="display: flex; gap: 8px;">
-                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" style="flex: 1; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; font-weight: 600; color: #1e293b;">
-                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" style="flex: 1; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; font-weight: 600; color: #1e293b;">
+                                <input type="date" name="data_inicio" value="<?php echo htmlspecialchars($filtroDataInicio); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> style="flex: 1; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; font-weight: 600; color: #1e293b;">
+                                <input type="date" name="data_fim" value="<?php echo htmlspecialchars($filtroDataFim); ?>" <?php echo $pesqPeriodoMin !== '' ? 'min="' . htmlspecialchars($pesqPeriodoMin) . '"' : ''; ?> <?php echo $pesqPeriodoMax !== '' ? 'max="' . htmlspecialchars($pesqPeriodoMax) . '"' : ''; ?> style="flex: 1; padding: 8px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; font-weight: 600; color: #1e293b;">
                             </div>
                         </div>
 
@@ -5540,6 +6657,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                         </div>
                     </div>
 
+                    <?php if (!$isVisualizador && !$isSupervisor): ?>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;">
                         <div>
                             <div id="modal-filter-group-linha-single" style="display: <?php echo ($graficoTipoAtivo === 'bar' || $graficoTipoAtivo === 'line') ? 'none' : 'block'; ?>;">
@@ -5596,6 +6714,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                             </select>
                         </div>
                     </div>
+                    <?php endif; ?>
 
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;">
                         <div>
@@ -5635,7 +6754,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                             </select>
                         </div>
 
-                        <?php if ($canViewAllContagens): ?>
+                        <?php if ($canViewAllContagens && !$isVisualizador && !$isSupervisor): ?>
                         <div>
                             <label style="display: block; font-weight: 700; font-size: 0.8rem; color: #1e3a8a; margin-bottom: 5px;">👤 Pesquisador / Usuário</label>
                             <select name="idUsuario" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 0.84rem; font-weight: 600; color: #1e293b; background: #ffffff;">
@@ -6115,6 +7234,22 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             if (txt) txt.textContent = isCollapsed ? 'Info da Linha ▾' : 'Ocultar Info ▴';
         }
 
+        function openAlterarLinhaVeiculoModal() {
+            const modal = document.getElementById('alterarLinhaVeiculoModal');
+            if (modal) {
+                modal.classList.add('active');
+                modal.style.setProperty('display', 'flex', 'important');
+            }
+        }
+
+        function closeAlterarLinhaVeiculoModal() {
+            const modal = document.getElementById('alterarLinhaVeiculoModal');
+            if (modal) {
+                modal.classList.remove('active');
+                modal.style.display = 'none';
+            }
+        }
+
         function toggleMobileSessionMenu(e) {
             if (e) e.stopPropagation();
             const menu = document.getElementById('cb-mobile-session-dropdown');
@@ -6332,7 +7467,30 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             return 0;
         }
 
-        // --- CONTROLE DO MODAL DE OBSERVAÇÃO DA SESSÃO ---
+        // --- CONTROLE DO MODAL DE OBSERVAÇÃO DA SESSÃO (ESTRUTURADA) ---
+        function aoMudarTipoErroObsSessao() {
+            const tipoSel = document.getElementById('modalObsTipoErro');
+            const wrapVeic = document.getElementById('wrapObsNovoVeiculo');
+            const wrapQtd = document.getElementById('wrapObsNovaQuantidade');
+            const tipo = tipoSel ? tipoSel.value : '';
+            if (wrapVeic) wrapVeic.style.display = (tipo === 'veiculo' || tipo === 'ambos') ? 'block' : 'none';
+            if (wrapQtd) wrapQtd.style.display = (tipo === 'quantidade' || tipo === 'ambos') ? 'block' : 'none';
+        }
+
+        window.cbActiveSessionTipoTransporte = <?php echo json_encode($sessaoAtiva['tipoTransporte'] ?? ''); ?>;
+        window.cbActiveSessionTipoContagem = <?php echo json_encode($sessaoAtiva['tipoContagem'] ?? ''); ?>;
+        window.cbActiveSessionIdLinha = <?php echo json_encode($sessaoAtiva['idLinha'] ?? ''); ?>;
+        window.cbActiveSessionIdLocal = <?php echo json_encode($sessaoAtiva['idLocal'] ?? ''); ?>;
+        function cbSelecionarPctObsSessao(qtd, btnEl) {
+            const inp = document.getElementById('modalObsNovaQtdInput');
+            if (inp) inp.value = qtd;
+            document.querySelectorAll('#wrapObsPctButtons .obs-pct-btn').forEach(b => {
+                b.style.background = '#f8fafc'; b.style.borderColor = '#cbd5e1'; b.style.color = '#0f172a';
+            });
+            if (btnEl) {
+                btnEl.style.background = '#faf5ff'; btnEl.style.borderColor = '#7e22ce'; btnEl.style.color = '#6b21a8';
+            }
+        }
         function abrirModalObservacaoSessao(target, obs, hora, veiculo) {
             let idContagem = '';
             let observacao = '';
@@ -6355,16 +7513,44 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             const modal = document.getElementById('modalObservacaoSessao');
             if (!modal) return;
             document.getElementById('modalObsIdContagem').value = idContagem || '';
-            document.getElementById('modalObsTexto').value = observacao || '';
+            const tipoEl = document.getElementById('modalObsTipoErro');
+            const veicEl = document.getElementById('modalObsNovoVeiculo');
+            const qtdEl  = document.getElementById('modalObsNovaQtdInput');
+            if (tipoEl) tipoEl.value = '';
+            if (veicEl) {
+                veicEl.value = '';
+                const btnSrc = (target && typeof target === 'object' && typeof target.getAttribute === 'function') ? ((target.closest && target.closest('.btn-obs-sessao')) || target) : null;
+                const tpObs = ((btnSrc && btnSrc.getAttribute('data-tipo-transporte')) || window.cbActiveSessionTipoTransporte || '').trim().toLowerCase();
+                Array.from(veicEl.options).forEach(opt => {
+                    if (!opt.value) { opt.hidden = false; opt.disabled = false; opt.style.display = ''; return; }
+                    const dig = String(opt.getAttribute('data-prefixo') || opt.textContent || '').replace(/\D/g, '');
+                    let ok = true;
+                    if (tpObs === 'stco') ok = dig.length > 0 && (dig[0] === '2' || dig[0] === '3');
+                    else if (tpObs === 'brt') ok = dig.length > 0 && dig[0] === '4';
+                    opt.hidden = !ok;
+                    opt.disabled = !ok;
+                    opt.style.display = ok ? '' : 'none';
+                });
+            }
+            if (qtdEl)  qtdEl.value  = '';
+            document.querySelectorAll('#wrapObsPctButtons .obs-pct-btn').forEach(b => {
+                b.style.background = '#f8fafc'; b.style.borderColor = '#cbd5e1'; b.style.color = '#0f172a';
+            });
+            const btnSrcQtd = (target && typeof target === 'object' && typeof target.getAttribute === 'function') ? ((target.closest && target.closest('.btn-obs-sessao')) || target) : null;
+            const tcObs = ((btnSrcQtd && btnSrcQtd.getAttribute('data-tipo-contagem')) || window.cbActiveSessionTipoContagem || '').trim().toLowerCase();
+            const isPercObs = tcObs.indexOf('perc') !== -1;
+            const wrapPctBtns = document.getElementById('wrapObsPctButtons');
+            const lblQtdObs = document.getElementById('lblObsNovaQtd');
+            if (wrapPctBtns) wrapPctBtns.style.display = isPercObs ? 'flex' : 'none';
+            if (qtdEl) qtdEl.style.display = isPercObs ? 'none' : 'block';
+            if (lblQtdObs) lblQtdObs.textContent = isPercObs ? 'Selecione a Ocupação (%) Correta:' : 'Informe a Quantidade Correta (Passageiros):';
+            aoMudarTipoErroObsSessao();
+            document.getElementById('modalObsTexto').value = '';
             document.getElementById('modalObsInfoHora').textContent = horaVal || '-';
             document.getElementById('modalObsInfoVeiculo').textContent = veiculoVal || '-';
-            document.getElementById('modalObsSessaoTitulo').textContent = 'Observação do Registro #' + idContagem;
+            document.getElementById('modalObsSessaoTitulo').textContent = 'Solicitar Correção — Registro #' + idContagem;
             modal.classList.add('active');
             modal.style.display = 'flex';
-            setTimeout(() => {
-                const txt = document.getElementById('modalObsTexto');
-                if (txt) { txt.focus(); txt.setSelectionRange(txt.value.length, txt.value.length); }
-            }, 60);
         }
 
         function fecharModalObservacaoSessao() {
@@ -6377,11 +7563,26 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 
         function salvarObservacaoSessao() {
             const idContagem = parseInt(document.getElementById('modalObsIdContagem').value, 10);
-            const obsTexto = (document.getElementById('modalObsTexto').value || '').trim();
+            const tipoErro   = (document.getElementById('modalObsTipoErro').value || '').trim();
+            const novoIdVeic = document.getElementById('modalObsNovoVeiculo') ? document.getElementById('modalObsNovoVeiculo').value : '';
+            const novaQtd    = document.getElementById('modalObsNovaQtdInput') ? document.getElementById('modalObsNovaQtdInput').value : '';
+            const obsTexto   = (document.getElementById('modalObsTexto').value || '').trim();
             const btn = document.getElementById('btnSalvarObsSessao');
 
             if (!idContagem) {
                 alert('ID de registro inválido.');
+                return;
+            }
+            if (!tipoErro) {
+                alert('Selecione o tipo de erro (Veículo, Quantidade ou Ambos).');
+                return;
+            }
+            if ((tipoErro === 'veiculo' || tipoErro === 'ambos') && !novoIdVeic) {
+                alert('Selecione o veículo correto.');
+                return;
+            }
+            if ((tipoErro === 'quantidade' || tipoErro === 'ambos') && (novaQtd === '' || parseInt(novaQtd, 10) < 0)) {
+                alert('Informe a quantidade/ocupação correta.');
                 return;
             }
 
@@ -6393,6 +7594,9 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             const formData = new FormData();
             formData.append('action', 'salvar_observacao_sessao');
             formData.append('idContagem', idContagem);
+            formData.append('tipoErro', tipoErro);
+            formData.append('novoIdVeiculo', novoIdVeic);
+            formData.append('novaQuantidade', novaQtd);
             formData.append('observacao', obsTexto);
             formData.append('ajax', '1');
 
@@ -6409,22 +7613,23 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                 }
                 if (data.success) {
                     fecharModalObservacaoSessao();
+                    const obsFinal = data.observacao || obsTexto;
                     if (window.registrosSessaoAtual && Array.isArray(window.registrosSessaoAtual)) {
                         const target = window.registrosSessaoAtual.find(r => (parseInt(r.idRegistro || r.idContagem, 10) === idContagem));
-                        if (target) target.observacao = obsTexto;
+                        if (target) target.observacao = obsFinal;
                     }
                     ['row-log-sessao-' + idContagem, 'row-expand-sessao-' + idContagem].forEach(rowId => {
                         const row = document.getElementById(rowId);
                         if (row) {
                             const btnObs = row.querySelector('.btn-obs-sessao');
                             if (btnObs) {
-                                btnObs.setAttribute('data-obs', obsTexto);
-                                if (obsTexto !== '') {
+                                btnObs.setAttribute('data-obs', obsFinal);
+                                if (obsFinal !== '') {
                                     btnObs.classList.add('has-obs');
                                     btnObs.style.background = '#eff6ff';
                                     btnObs.style.color = '#1d4ed8';
                                     btnObs.style.borderColor = '#93c5fd';
-                                    btnObs.title = 'Observação: ' + obsTexto;
+                                    btnObs.title = 'Observação: ' + obsFinal;
                                     const sp = btnObs.querySelector('span');
                                     if (sp) sp.textContent = 'Obs Salva ✎';
                                 } else {
@@ -6452,7 +7657,8 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             });
         }
 
-        // --- CONTROLE DO MODAL DE EDIÇÃO DO DASHBOARD (EXCLUSIVO ADMINISTRADOR) ---
+        // --- CONTROLE DO MODAL DE EDIÇÃO DO DASHBOARD (ADMIN COMPLETO / SUPERVISOR OBSERVAÇÕES) ---
+        const isSupervisorOnlyEdit = <?php echo ($isSupervisor && !$isAdmin && !$isGerente) ? 'true' : 'false'; ?>;
         let btnEditDashAlvo = null;
         let editDashDadosAtuais = {};
 
@@ -6490,7 +7696,17 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             };
 
             const idExibir = idContagem !== '0' ? idContagem : idPesquisa;
-            document.getElementById('modalEditDashTitulo').textContent = 'Editar Contagem #' + idExibir;
+            document.getElementById('modalEditDashTitulo').textContent = isSupervisorOnlyEdit ? ('Editar Observação #' + idExibir) : ('Editar Contagem #' + idExibir);
+            const subEl = document.getElementById('modalEditDashSubtitulo');
+            if (subEl) subEl.textContent = isSupervisorOnlyEdit ? 'Painel do Supervisor — Edição de Observações' : 'Painel Administrativo — Alteração Controlada';
+            const adminFieldsEl = document.getElementById('modalEditDashAdminFields');
+            if (adminFieldsEl) adminFieldsEl.style.display = isSupervisorOnlyEdit ? 'none' : 'flex';
+            const obsEditWrap = document.getElementById('modalEditDashObsEditWrap');
+            if (obsEditWrap) obsEditWrap.style.display = isSupervisorOnlyEdit ? 'block' : 'none';
+            const obsInputEl = document.getElementById('modalEditDashObsInput');
+            if (obsInputEl) obsInputEl.value = obs || '';
+            const obsResChk = document.getElementById('modalEditDashObsResolvida');
+            if (obsResChk) obsResChk.checked = false;
             document.getElementById('modalEditDashInfoDataHora').textContent = datahora;
             document.getElementById('modalEditDashInfoPesquisador').textContent = pesq;
             document.getElementById('modalEditDashInfoLinha').textContent = linha;
@@ -6498,11 +7714,41 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 
             const obsBox = document.getElementById('modalEditDashObsBox');
             const obsTxtEl = document.getElementById('modalEditDashObsTexto');
+            const aprovarRejBox = document.getElementById('modalEditDashAprovarRejeitarBox');
+            const propostaResumo = document.getElementById('modalEditDashPropostaResumo');
+            const btnSalvarModal = document.getElementById('btnSalvarEditDashModal');
+
+            const obsTipoErro = btn.getAttribute('data-obs-tipo-erro') || '';
+            const obsNovoVeicPref = btn.getAttribute('data-obs-novo-veiculo-prefixo') || '';
+            const obsNovaQtd = btn.getAttribute('data-obs-nova-qtd') || '';
+            const obsStatus = btn.getAttribute('data-obs-status') || '';
+            const temPropostaPendente = (obsStatus === 'pendente' && obsTipoErro !== '');
+
             if (obs && obs.trim() !== '') {
                 obsTxtEl.textContent = obs;
                 obsBox.style.display = 'block';
             } else {
                 obsBox.style.display = 'none';
+            }
+
+            if (aprovarRejBox && propostaResumo) {
+                if (temPropostaPendente) {
+                    let partes = [];
+                    if (obsTipoErro === 'veiculo' || obsTipoErro === 'ambos') {
+                        partes.push('🚌 Novo Veículo: ' + (obsNovoVeicPref || '-'));
+                    }
+                    if (obsTipoErro === 'quantidade' || obsTipoErro === 'ambos') {
+                        partes.push('👥 Nova Quantidade: ' + (obsNovaQtd !== '' ? obsNovaQtd : '0'));
+                    }
+                    propostaResumo.textContent = partes.join('   |   ');
+                    aprovarRejBox.style.display = 'block';
+                    if (adminFieldsEl) adminFieldsEl.style.display = 'none';
+                    if (obsEditWrap) obsEditWrap.style.display = 'none';
+                    if (btnSalvarModal) btnSalvarModal.style.display = 'none';
+                } else {
+                    aprovarRejBox.style.display = 'none';
+                    if (btnSalvarModal) btnSalvarModal.style.display = 'flex';
+                }
             }
 
             const ocupSelect = document.getElementById('modalEditDashOcupSelect');
@@ -6561,6 +7807,10 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
         }
 
         function solicitarConfirmacaoEdicaoDash() {
+            if (isSupervisorOnlyEdit) {
+                executarSalvarEdicaoDash();
+                return;
+            }
             const ocupSelect = document.getElementById('modalEditDashOcupSelect');
             const veicSelect = document.getElementById('modalEditDashVeiculoSelect');
             if (!ocupSelect || !veicSelect) return;
@@ -6614,6 +7864,12 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             formData.append('ocupacao', novaOcup);
             formData.append('passageiros', novosPax);
             formData.append('idVeiculo', novoIdVeiculo);
+            if (isSupervisorOnlyEdit) {
+                const obsInp = document.getElementById('modalEditDashObsInput');
+                const obsRes = document.getElementById('modalEditDashObsResolvida');
+                formData.append('observacao', obsInp ? obsInp.value : '');
+                formData.append('observacao_resolvida', (obsRes && obsRes.checked) ? '1' : '0');
+            }
             formData.append('ajax', '1');
 
             fetch('index.php', {
@@ -6631,6 +7887,27 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                 if (data.success) {
                     fecharModalConfirmarEdicaoDash();
                     fecharModalEdicaoDashboard();
+
+                    if (data.supervisorOnlyObs && btnEditDashAlvo) {
+                        btnEditDashAlvo.setAttribute('data-obs', data.novaObservacao || '');
+                        const wrap = btnEditDashAlvo.parentElement;
+                        if (wrap) {
+                            let dot = wrap.querySelector('.badge-dot-obs');
+                            const precisaDot = (data.novaObservacao && data.novaObservacao.trim() !== '' && !data.observacaoResolvida);
+                            if (precisaDot) {
+                                if (!dot) {
+                                    dot = document.createElement('span');
+                                    dot.className = 'badge-dot-obs';
+                                    dot.style.cssText = 'position: absolute; top: -5px; right: -5px; width: 11px; height: 11px; background-color: #ef4444; border: 2px solid #ffffff; border-radius: 50%; pointer-events: none; z-index: 2;';
+                                    wrap.appendChild(dot);
+                                }
+                                dot.title = 'Observação: ' + data.novaObservacao;
+                            } else if (dot) {
+                                dot.remove();
+                            }
+                        }
+                        return;
+                    }
 
                     if (btnEditDashAlvo) {
                         const tr = btnEditDashAlvo.closest('tr');
@@ -7813,6 +9090,8 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             const idVeiculo = document.getElementById('editIdVeiculo') ? document.getElementById('editIdVeiculo').value : '';
             const editTurno = document.getElementById('editTurno');
             const turnoVal = editTurno ? editTurno.value : '';
+            const editTempo = document.getElementById('editCondTempo');
+            const tempoVal = editTempo ? editTempo.value : '';
 
             if (!idLinha || !idVeiculo) {
                 alert('Por favor, selecione a linha e o veículo.');
@@ -7822,9 +9101,12 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             const formData = new FormData();
             formData.append('action', 'alterar_linha_veiculo');
             formData.append('idContagem', activeContagemId);
+            formData.append('novaLinha', idLinha);
             formData.append('idLinha', idLinha);
+            formData.append('novoVeiculo', idVeiculo);
             formData.append('idVeiculo', idVeiculo);
-            if (turnoVal) formData.append('turno', turnoVal);
+            if (turnoVal) { formData.append('novoTurno', turnoVal); formData.append('turno', turnoVal); }
+            if (tempoVal) { formData.append('novoTempo', tempoVal); formData.append('condTempo', tempoVal); }
             formData.append('ajax', '1');
 
             fetch('index.php', {
@@ -7838,9 +9120,11 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     const linhaEl = document.getElementById('session-linha-text');
                     const veiculoEl = document.getElementById('session-veiculo-text');
                     const turnoEl = document.getElementById('session-turno-text');
-                    if (linhaEl) linhaEl.textContent = data.linhaText;
-                    if (veiculoEl) veiculoEl.textContent = data.veiculoText;
-                    if (turnoEl && data.turnoText) turnoEl.textContent = data.turnoText;
+                    const tempoEl = document.getElementById('session-tempo-text');
+                    if (linhaEl && (data.linhaText || data.linhaNumero)) linhaEl.textContent = data.linhaText || data.linhaNumero;
+                    if (veiculoEl && data.veiculoText) veiculoEl.textContent = data.veiculoText;
+                    if (turnoEl && (data.turnoText || data.turno)) turnoEl.textContent = data.turnoText || data.turno;
+                    if (tempoEl && data.condTempo) tempoEl.textContent = data.condTempo;
                     closeAlterarLinhaVeiculoModal();
                 } else {
                     alert(data.message || 'Erro ao alterar dados da sessão.');
@@ -8270,8 +9554,11 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 
         // Seleção de Chips Interativos do Painel de Contagem
         function selectChip(groupId, value, element, activeClass) {
-            // Se tentar selecionar Quantidade mas a operação for Desembarque, impede a alteração
+            // Se tentar selecionar Quantidade mas a operação for Desembarque ou a pesquisa for exclusivamente percentual, impede a alteração
             if (groupId === 'tipoContagem' && value === 'quantidade') {
+                if (window.cbPesquisaModoPercentualTravado) {
+                    return;
+                }
                 var currentTipoOp = document.getElementById('input_tipoOperacao');
                 if (currentTipoOp && currentTipoOp.value === 'desembarque') {
                     return;
@@ -8338,8 +9625,8 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                         chipQuantidade.title = 'Para desembarque, a contagem é travada automaticamente em porcentagem';
                     }
                 } else {
-                    // Libera a seleção de Tipo de Contagem quando for Embarque ou Ocupação
-                    if (chipQuantidade) {
+                    // Libera a seleção de Tipo de Contagem quando for Embarque ou Ocupação (exceto se a pesquisa travar em percentual)
+                    if (chipQuantidade && !window.cbPesquisaModoPercentualTravado) {
                         chipQuantidade.disabled = false;
                         chipQuantidade.style.opacity = '';
                         chipQuantidade.style.cursor = '';
@@ -11663,6 +12950,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 
         <div class="cb-drawer-section-label">Navegação Principal</div>
         <nav class="cb-drawer-nav">
+            <?php if (!$isVisualizador && !$isSupervisor): ?>
             <button type="button" class="cb-drawer-nav-item <?php echo !$isDashActiveTab ? 'active' : ''; ?>" data-tab-target="tab-contador" onclick="switchUserTab('tab-contador', document.getElementById('btn-tab-contador')); closeMobileDrawer();">
                 <span class="cb-item-left">
                     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
@@ -11674,6 +12962,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                     <span class="cb-drawer-badge" style="background: #dcfce7; color: #15803d;">Ativa</span>
                 <?php endif; ?>
             </button>
+            <?php endif; ?>
 
             <button type="button" class="cb-drawer-nav-item <?php echo $isDashActiveTab ? 'active' : ''; ?>" data-tab-target="tab-historico" onclick="switchUserTab('tab-historico', document.getElementById('btn-tab-historico')); closeMobileDrawer();">
                 <span class="cb-item-left">
@@ -11722,12 +13011,14 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
 
     <!-- Barra Inferior Mobile -->
     <nav class="cb-mobile-bottom-nav cb-mobile-only" aria-label="Navegação Mobile">
+        <?php if (!$isVisualizador && !$isSupervisor): ?>
         <button type="button" class="cb-bottom-nav-btn <?php echo !$isDashActiveTab ? 'active' : ''; ?>" data-tab-target="tab-contador" onclick="switchUserTab('tab-contador', document.getElementById('btn-tab-contador'))">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
             </svg>
             <span>Contagem</span>
         </button>
+        <?php endif; ?>
         <button type="button" class="cb-bottom-nav-btn <?php echo $isDashActiveTab ? 'active' : ''; ?>" data-tab-target="tab-historico" onclick="switchUserTab('tab-historico', document.getElementById('btn-tab-historico'))">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z" />
@@ -11781,6 +13072,16 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             if (el) {
                 el.classList.add('active', 'chip-blue');
             }
+        }
+
+        function cbSelectGerenteModoContagem(val, el) {
+            const inp = document.getElementById('gerente_input_modoContagem');
+            if (inp) inp.value = (val === 'percentual') ? 'percentual' : 'livre';
+            ['gerente-chip-modo-livre', 'gerente-chip-modo-percentual'].forEach(function(id) {
+                const btn = document.getElementById(id);
+                if (btn) btn.classList.remove('active', 'chip-blue');
+            });
+            if (el) el.classList.add('active', 'chip-blue');
         }
 
         function cbSelectGerenteTransp(val, el) {
@@ -11945,6 +13246,32 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
                 }
             }
 
+            const isModoPercPesq = (String(pesq.modoContagem || 'livre').toLowerCase().trim() === 'percentual');
+            window.cbPesquisaModoPercentualTravado = isModoPercPesq;
+            const chipPercPesq = document.getElementById('chip-percentual');
+            const chipQtdPesq  = document.getElementById('chip-quantidade');
+            const inpTipoContPesq = document.getElementById('input_tipoContagem');
+            if (isModoPercPesq) {
+                if (inpTipoContPesq) inpTipoContPesq.value = 'percentual';
+                if (chipPercPesq) chipPercPesq.classList.add('active', 'chip-purple');
+                if (chipQtdPesq) {
+                    chipQtdPesq.classList.remove('active', 'chip-purple');
+                    chipQtdPesq.disabled = true;
+                    chipQtdPesq.style.opacity = '0.45';
+                    chipQtdPesq.style.cursor = 'not-allowed';
+                    chipQtdPesq.title = 'Esta pesquisa é exclusivamente percentual';
+                }
+            } else {
+                const inpTipoOpCur = document.getElementById('input_tipoOperacao');
+                const isDesembCur = inpTipoOpCur && inpTipoOpCur.value === 'desembarque';
+                if (chipQtdPesq && !isDesembCur) {
+                    chipQtdPesq.disabled = false;
+                    chipQtdPesq.style.opacity = '';
+                    chipQtdPesq.style.cursor = '';
+                    chipQtdPesq.title = '';
+                }
+            }
+
             const tipoTranspPesq = (pesq.tipoTransporte || 'stco').toLowerCase().trim();
             if (inpTransp) inpTransp.value = tipoTranspPesq;
             if (inpSentido) inpSentido.value = pesq.viagem ? String(pesq.viagem) : '';
@@ -12013,7 +13340,7 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
         }
     </script>
 
-    <?php if ($isAdmin || $isGerente): ?>
+    <?php if ($isAdmin || $isGerente || $isVisualizador || $isSupervisor): ?>
     <!-- MODAL: REGISTROS E EXPORTAÇÃO DE RELATÓRIO DA PESQUISA -->
     <div class="modal-overlay" id="modalRegistrosPesquisa" style="z-index: 99999; padding: 16px;" onclick="if(event.target===this) fecharModalRegistrosPesquisa();">
         <div style="width: 100%; max-width: 1120px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; padding: 0; border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.35); background: #ffffff;">
@@ -12251,6 +13578,634 @@ $ehCriadorOuAdm = ($isAdmin || (!empty($sessaoAtiva['idGerente']) && (int)$sessa
             }
             doc.save('Relatorio_' + safeNome + '.pdf');
         }
+    </script>
+    <?php endif; ?>
+
+    <!-- MODAL: OBSERVAÇÃO GERAL DO PESQUISADOR (ÔNIBUS NÃO LANÇADO NO HORÁRIO) -->
+    <?php if (!$isVisualizador && !$isSupervisor): ?>
+    <div class="modal-overlay" id="modalObservacaoGeral" style="z-index: 99999; padding: 16px;" onclick="if(event.target===this) fecharModalObservacaoGeral();">
+        <div style="width: 100%; max-width: 540px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.35); background: #ffffff;">
+            <div style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; background: #fefce8;">
+                <div>
+                    <div style="font-size: 1.05rem; font-weight: 800; color: #854d0e;">📝 Observação Geral (Registro Não Lançado)</div>
+                    <div style="font-size: 0.78rem; color: #a16207;">Informe os dados do ônibus que passou para que o superior crie o registro</div>
+                </div>
+                <button type="button" onclick="fecharModalObservacaoGeral()" style="background: none; border: none; font-size: 1.6rem; color: #94a3b8; cursor: pointer; line-height: 1;">&times;</button>
+            </div>
+            <div style="padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;">
+                <div>
+                    <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Pesquisa *</label>
+                    <select id="og_idPesquisa" onchange="aoMudarPesquisaObsGeral()" style="width: 100%; padding: 9px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                        <option value="">-- Selecione a pesquisa --</option>
+                        <?php foreach ($pesquisasFiltroDisponiveis as $pdOg): ?>
+                            <option value="<?php echo (int)$pdOg['idPesquisa']; ?>" <?php echo ($sessaoAtiva && (int)($sessaoAtiva['idPesquisa'] ?? 0) === (int)$pdOg['idPesquisa']) ? 'selected' : ''; ?>>
+                                <?php echo htmlspecialchars($pdOg['nome'] ?? ('Pesquisa #' . $pdOg['idPesquisa'])); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Linha</label>
+                        <select id="og_idLinha" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="">-- Selecione --</option>
+                            <?php foreach ($linhasDisponiveis as $lOg): ?>
+                                <option value="<?php echo (int)$lOg['idLinha']; ?>" <?php echo ($sessaoAtiva && (int)($sessaoAtiva['idLinha'] ?? 0) === (int)$lOg['idLinha']) ? 'selected' : ''; ?>>
+                                    <?php echo htmlspecialchars(($lOg['numero'] ?? '') . (!empty($lOg['descricao']) ? ' - ' . $lOg['descricao'] : '')); ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Local</label>
+                        <select id="og_idLocal" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="">-- Selecione --</option>
+                            <?php foreach ($locaisDisponiveis as $locOg): ?>
+                                <option value="<?php echo (int)$locOg['idLocal']; ?>" <?php echo ($sessaoAtiva && (int)($sessaoAtiva['idLocal'] ?? 0) === (int)$locOg['idLocal']) ? 'selected' : ''; ?>>
+                                    <?php echo htmlspecialchars($locOg['local']); ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Horário em que passou *</label>
+                        <input type="time" id="og_horaPassagem" value="<?php echo date('H:i'); ?>" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 700; box-sizing: border-box;">
+                    </div>
+                    <div>
+                        <label id="og_lbl_quantidade" style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Quantidade / Ocupação *</label>
+                        <div id="og-wrap-percentual" style="display: none; flex-wrap: wrap; gap: 4px; margin-bottom: 4px;">
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(0, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">0%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(13, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">15%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(30, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">35%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(42, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">50%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(54, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">65%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(82, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">100%</button>
+                            <button type="button" class="og-pct-btn" onclick="cbSelecionarPctObsGeral(100, this)" style="padding:5px 8px;border:1.5px solid #cbd5e1;border-radius:6px;background:#f8fafc;font-weight:700;font-size:0.74rem;cursor:pointer;">120%</button>
+                        </div>
+                        <input type="number" id="og_quantidade" min="0" value="0" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 700; box-sizing: border-box;">
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Ônibus / Veículo</label>
+                        <select id="og_idVeiculo" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="0">Sem veículo / Não informado</option>
+                            <?php foreach ($veiculosDisponiveis as $vOg): ?>
+                                <option value="<?php echo (int)$vOg['idVeiculo']; ?>" data-prefixo="<?php echo htmlspecialchars(formatarNumeroVeiculo($vOg['prefixo'])); ?>">
+                                    🚌 <?php echo htmlspecialchars(formatarNumeroVeiculo($vOg['prefixo'])); ?><?php echo !empty($vOg['placa']) ? ' - ' . htmlspecialchars($vOg['placa']) : ''; ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Operação</label>
+                        <select id="og_tipoOperacao" onchange="cbAtualizarModoQtdObsGeral()" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="embarque">Embarque</option>
+                            <option value="desembarque">Desembarque</option>
+                            <option value="ocupacao">Ocupação</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Motivo / Observação</label>
+                    <textarea id="og_justificativa" rows="2" placeholder="Ex: Ônibus passou rápido e não consegui registrar no horário..." style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-family: inherit; box-sizing: border-box;"></textarea>
+                </div>
+            </div>
+            <div style="padding: 14px 20px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px; background: #f8fafc;">
+                <button type="button" onclick="fecharModalObservacaoGeral()" style="padding: 9px 16px; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; border-radius: 8px; font-weight: 600; cursor: pointer;">Cancelar</button>
+                <button type="button" onclick="salvarObservacaoGeral()" style="padding: 9px 18px; border: none; background: #ca8a04; color: #ffffff; border-radius: 8px; font-weight: 700; cursor: pointer;">Enviar Observação Geral</button>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <!-- MODAIS PARA SUPERIORES (ADMIN, GERENTE, SUPERVISOR) -->
+    <?php if ($isAdmin || $isGerente || $isSupervisor): ?>
+    <!-- MODAL: APROVAR / REJEITAR OBSERVAÇÕES GERAIS PENDENTES DA PESQUISA -->
+    <div class="modal-overlay" id="modalObsGeraisPesquisa" style="z-index: 99999; padding: 16px;" onclick="if(event.target===this) fecharModalObsGeraisPesquisa();">
+        <div style="width: 100%; max-width: 780px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.35); background: #ffffff;">
+            <div style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; background: #fff1f2;">
+                <div>
+                    <div id="modal-og-pesq-titulo" style="font-size: 1.05rem; font-weight: 800; color: #9f1239;">🔔 Observações Gerais Pendentes</div>
+                    <div style="font-size: 0.78rem; color: #be123c;">Solicitações já formatadas pelo pesquisador — aceite para criar o registro automaticamente</div>
+                </div>
+                <button type="button" onclick="fecharModalObsGeraisPesquisa()" style="background: none; border: none; font-size: 1.6rem; color: #94a3b8; cursor: pointer; line-height: 1;">&times;</button>
+            </div>
+            <div id="modal-og-pesq-lista" style="padding: 16px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px;">
+                <div style="text-align: center; color: #64748b; padding: 24px;">Carregando...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: CRIAR REGISTRO MANUALMENTE (ADMIN / GERENTE / SUPERVISOR) -->
+    <div class="modal-overlay" id="modalCriarRegistroSuperior" style="z-index: 99999; padding: 16px;" onclick="if(event.target===this) fecharModalCriarRegistroSuperior();">
+        <div style="width: 100%; max-width: 600px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.35); background: #ffffff;">
+            <div style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; background: #ecfdf5;">
+                <div>
+                    <div style="font-size: 1.05rem; font-weight: 800; color: #065f46;">➕ Criar Novo Registro na Pesquisa</div>
+                    <div style="font-size: 0.78rem; color: #047857;">Crie um registro manualmente e atrele a um pesquisador da pesquisa</div>
+                </div>
+                <button type="button" onclick="fecharModalCriarRegistroSuperior()" style="background: none; border: none; font-size: 1.6rem; color: #94a3b8; cursor: pointer; line-height: 1;">&times;</button>
+            </div>
+            <div style="padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;">
+                <div>
+                    <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Pesquisa *</label>
+                    <select id="cr_sup_idPesquisa" onchange="aoMudarPesquisaCriarRegSuperior()" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 700;">
+                        <option value="">-- Selecione a pesquisa --</option>
+                        <?php foreach ($pesquisasMetaSuperiores as $pm): ?>
+                            <option value="<?php echo (int)$pm['idPesquisa']; ?>"><?php echo htmlspecialchars($pm['nome']); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div>
+                    <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Atrelar ao Pesquisador *</label>
+                    <select id="cr_sup_idUsuario" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                        <option value="">-- Selecione o pesquisador --</option>
+                        <?php foreach ($usuariosPesquisadores as $upSup): ?>
+                            <?php if (strcasecmp((string)($upSup['cargo'] ?? ''), 'pesquisador') === 0): ?>
+                                <option value="<?php echo (int)$upSup['idusuarios']; ?>"><?php echo htmlspecialchars($upSup['nome'] ?? $upSup['login']); ?></option>
+                            <?php endif; ?>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Linha</label>
+                        <select id="cr_sup_idLinha" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="">-- Selecione --</option>
+                            <?php foreach ($linhasDisponiveis as $lSup): ?>
+                                <option value="<?php echo (int)$lSup['idLinha']; ?>"><?php echo htmlspecialchars(($lSup['numero'] ?? '') . (!empty($lSup['descricao']) ? ' - ' . $lSup['descricao'] : '')); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Local</label>
+                        <select id="cr_sup_idLocal" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="">-- Selecione --</option>
+                            <?php foreach ($locaisDisponiveis as $locSup): ?>
+                                <option value="<?php echo (int)$locSup['idLocal']; ?>"><?php echo htmlspecialchars($locSup['local']); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Data</label>
+                        <input type="date" id="cr_sup_data" value="<?php echo date('Y-m-d'); ?>" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600; box-sizing: border-box;">
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Horário</label>
+                        <input type="time" id="cr_sup_hora" value="<?php echo date('H:i'); ?>" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600; box-sizing: border-box;">
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Veículo</label>
+                        <select id="cr_sup_idVeiculo" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="0">Sem veículo / Não informado</option>
+                            <?php foreach ($veiculosDisponiveis as $vSup): ?>
+                                <option value="<?php echo (int)$vSup['idVeiculo']; ?>">🚌 <?php echo htmlspecialchars(formatarNumeroVeiculo($vSup['prefixo'])); ?><?php echo !empty($vSup['placa']) ? ' - ' . htmlspecialchars($vSup['placa']) : ''; ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Quantidade / Passageiros</label>
+                        <input type="number" id="cr_sup_quantidade" min="0" value="0" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 700; box-sizing: border-box;">
+                    </div>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Operação</label>
+                        <select id="cr_sup_tipoOperacao" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="embarque">Embarque</option>
+                            <option value="desembarque">Desembarque</option>
+                            <option value="ocupacao">Ocupação</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Viagem</label>
+                        <select id="cr_sup_viagem" style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-weight: 600;">
+                            <option value="">Livre / Não informado</option>
+                            <option value="Ida">Ida</option>
+                            <option value="Volta">Volta</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label style="display: block; font-weight: 700; font-size: 0.84rem; color: #1e293b; margin-bottom: 4px;">Observação (opcional)</label>
+                    <input type="text" id="cr_sup_observacao" placeholder="Motivo ou observação..." style="width: 100%; padding: 9px 10px; border: 1.5px solid #cbd5e1; border-radius: 8px; box-sizing: border-box;">
+                </div>
+            </div>
+            <div style="padding: 14px 20px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px; background: #f8fafc;">
+                <button type="button" onclick="fecharModalCriarRegistroSuperior()" style="padding: 9px 16px; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; border-radius: 8px; font-weight: 600; cursor: pointer;">Cancelar</button>
+                <button type="button" onclick="salvarCriarRegistroSuperior()" style="padding: 9px 18px; border: none; background: #059669; color: #ffffff; border-radius: 8px; font-weight: 700; cursor: pointer;">Criar Registro</button>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <script>
+        const cbPesquisasMetaSup = <?php echo json_encode($pesquisasMetaSuperiores ?? [], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+
+        function cbSelecionarPctObsGeral(qtd, btnEl) {
+            const inp = document.getElementById('og_quantidade');
+            if (inp) inp.value = qtd;
+            document.querySelectorAll('#og-wrap-percentual .og-pct-btn').forEach(b => {
+                b.style.background = '#f8fafc'; b.style.borderColor = '#cbd5e1'; b.style.color = '#0f172a';
+            });
+            if (btnEl) {
+                btnEl.style.background = '#faf5ff'; btnEl.style.borderColor = '#7e22ce'; btnEl.style.color = '#6b21a8';
+            }
+        }
+        function cbAtualizarModoQtdObsGeral() {
+            const pId = document.getElementById('og_idPesquisa') ? document.getElementById('og_idPesquisa').value : '';
+            const p = (typeof cbPesquisasMap !== 'undefined' && cbPesquisasMap && pId) ? cbPesquisasMap[pId] : null;
+            const opVal = (document.getElementById('og_tipoOperacao')?.value || '').toLowerCase();
+            const inpContPainel = document.getElementById('input_tipoContagem')?.value || '';
+            const tcBase = (window.cbActiveSessionTipoContagem || inpContPainel || '').toLowerCase();
+            const isPerc = (p && String(p.modoContagem || '').toLowerCase() === 'percentual') || (tcBase.indexOf('perc') !== -1) || (opVal === 'desembarque');
+            const wrapPct = document.getElementById('og-wrap-percentual');
+            const inpQtd  = document.getElementById('og_quantidade');
+            const lblQtd  = document.getElementById('og_lbl_quantidade');
+            if (wrapPct) wrapPct.style.display = isPerc ? 'flex' : 'none';
+            if (inpQtd)  inpQtd.style.display = isPerc ? 'none' : 'block';
+            if (lblQtd)  lblQtd.textContent = isPerc ? 'Ocupação (%) *' : 'Quantidade (Passageiros) *';
+        }
+        function abrirModalObservacaoGeral() {
+            const modal = document.getElementById('modalObservacaoGeral');
+            if (!modal) return;
+            const selPesqIni = document.getElementById('select_idPesquisa');
+            const ogPesq = document.getElementById('og_idPesquisa');
+            if (selPesqIni && selPesqIni.value && ogPesq && !ogPesq.value) {
+                ogPesq.value = selPesqIni.value;
+            }
+            aoMudarPesquisaObsGeral();
+            modal.classList.add('active');
+            modal.style.setProperty('display', 'flex', 'important');
+        }
+        function fecharModalObservacaoGeral() {
+            const modal = document.getElementById('modalObservacaoGeral');
+            if (modal) { modal.classList.remove('active'); modal.style.display = 'none'; }
+        }
+        function aoMudarPesquisaObsGeral() {
+            const pId = document.getElementById('og_idPesquisa') ? document.getElementById('og_idPesquisa').value : '';
+            const p = (typeof cbPesquisasMap !== 'undefined' && cbPesquisasMap && pId) ? cbPesquisasMap[pId] : null;
+            const selL = document.getElementById('og_idLinha');
+            const selLoc = document.getElementById('og_idLocal');
+            const selV = document.getElementById('og_idVeiculo');
+            if (selL) {
+                const linhas = (p && Array.isArray(p.linhas)) ? p.linhas : [];
+                selL.innerHTML = '<option value="">-- Selecione --</option>' + linhas.map(l => '<option value="' + l.idLinha + '">' + escapeHtml(l.numero + (l.descricao ? ' - ' + l.descricao : '')) + '</option>').join('');
+                if (window.cbActiveSessionIdLinha && selL.querySelector('option[value="' + window.cbActiveSessionIdLinha + '"]')) {
+                    selL.value = String(window.cbActiveSessionIdLinha);
+                }
+            }
+            if (selLoc) {
+                const locais = (p && Array.isArray(p.locais)) ? p.locais : [];
+                selLoc.innerHTML = '<option value="">-- Selecione --</option>' + locais.map(loc => '<option value="' + loc.idLocal + '">' + escapeHtml(loc.local) + '</option>').join('');
+                if (window.cbActiveSessionIdLocal && selLoc.querySelector('option[value="' + window.cbActiveSessionIdLocal + '"]')) {
+                    selLoc.value = String(window.cbActiveSessionIdLocal);
+                }
+            }
+            if (selV) {
+                const tp = (p && p.tipoTransporte) ? String(p.tipoTransporte).toLowerCase().trim() : '';
+                const veicsIds = (p && Array.isArray(p.veiculos) && p.veiculos.length > 0) ? new Set(p.veiculos.map(v => String(v.idVeiculo))) : null;
+                Array.from(selV.options).forEach(opt => {
+                    if (!opt.value || opt.value === '0') { opt.hidden = false; opt.disabled = false; opt.style.display = ''; return; }
+                    let ok = true;
+                    if (veicsIds) ok = veicsIds.has(String(opt.value));
+                    else if (tp === 'stco' || tp === 'brt') {
+                        const dig = String(opt.getAttribute('data-prefixo') || opt.textContent || '').replace(/\D/g, '');
+                        ok = (tp === 'stco') ? (dig.length > 0 && (dig[0] === '2' || dig[0] === '3')) : (dig.length > 0 && dig[0] === '4');
+                    }
+                    opt.hidden = !ok; opt.disabled = !ok; opt.style.display = ok ? '' : 'none';
+                });
+                if (selV.selectedOptions[0] && selV.selectedOptions[0].disabled) selV.value = '0';
+            }
+            cbAtualizarModoQtdObsGeral();
+        }
+        function salvarObservacaoGeral() {
+            const idPesq = document.getElementById('og_idPesquisa')?.value || '';
+            const hora   = document.getElementById('og_horaPassagem')?.value || '';
+            const qtd    = document.getElementById('og_quantidade')?.value || '0';
+            if (!idPesq || !hora) { alert('Selecione a pesquisa e o horário em que o ônibus passou.'); return; }
+            const fd = new FormData();
+            fd.append('action', 'criar_observacao_geral');
+            fd.append('idPesquisa', idPesq);
+            if (typeof activeContagemId !== 'undefined' && activeContagemId) fd.append('idPesquisaPesquisador', activeContagemId);
+            fd.append('idLinha', document.getElementById('og_idLinha')?.value || '');
+            fd.append('idLocal', document.getElementById('og_idLocal')?.value || '');
+            fd.append('idVeiculo', document.getElementById('og_idVeiculo')?.value || '0');
+            fd.append('horaPassagem', hora);
+            fd.append('quantidade', qtd);
+            fd.append('tipoOperacao', document.getElementById('og_tipoOperacao')?.value || 'embarque');
+            fd.append('justificativa', document.getElementById('og_justificativa')?.value || '');
+            fd.append('ajax', '1');
+            fetch('index.php', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.success) {
+                        alert(data.message || 'Observação geral enviada!');
+                        fecharModalObservacaoGeral();
+                    } else {
+                        alert((data && data.message) || 'Erro ao enviar observação geral.');
+                    }
+                });
+        }
+
+        function decidirObsRegistroDash(decisao) {
+            if (!editDashDadosAtuais || !editDashDadosAtuais.idContagem) return;
+            const fd = new FormData();
+            fd.append('action', 'decidir_observacao_registro');
+            fd.append('idContagem', editDashDadosAtuais.idContagem);
+            fd.append('decisao', decisao);
+            fd.append('ajax', '1');
+            fetch('index.php', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.success) {
+                        fecharModalEdicaoDashboard();
+                        alert(data.message || 'Decisão registrada!');
+                        window.location.reload();
+                    } else {
+                        alert((data && data.message) || 'Erro ao processar decisão.');
+                    }
+                });
+        }
+
+        function abrirModalObsGeraisPesquisa(idPesquisa) {
+            const modal = document.getElementById('modalObsGeraisPesquisa');
+            const lista = document.getElementById('modal-og-pesq-lista');
+            const tit   = document.getElementById('modal-og-pesq-titulo');
+            if (!modal || !lista) return;
+            lista.innerHTML = '<div style="text-align:center;color:#64748b;padding:24px;">Carregando observações gerais...</div>';
+            modal.classList.add('active');
+            modal.style.setProperty('display', 'flex', 'important');
+            fetch('index.php?ajax_obs_gerais_pesquisa=1&idPesquisa=' + encodeURIComponent(idPesquisa))
+                .then(r => r.json())
+                .then(data => {
+                    if (!data || !data.success) {
+                        lista.innerHTML = '<div style="text-align:center;color:#dc2626;padding:24px;">' + escapeHtml((data && data.message) || 'Erro ao carregar.') + '</div>';
+                        return;
+                    }
+                    if (tit) tit.textContent = '🔔 Observações Gerais — ' + (data.pesquisaNome || ('Pesquisa #' + idPesquisa));
+                    const obsList = data.observacoes || [];
+                    if (obsList.length === 0) {
+                        lista.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:24px;">Nenhuma observação geral pendente para esta pesquisa.</div>';
+                        return;
+                    }
+                    lista.innerHTML = obsList.map(o => {
+                        return '<div id="card-og-' + o.idObsGeral + '" style="border:1.5px solid #fecdd3;border-radius:12px;padding:14px;background:#fffafa;display:flex;flex-direction:column;gap:8px;">' +
+                            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+                                '<strong style="color:#0f172a;">👤 ' + escapeHtml(o.pesquisadorNome) + '</strong>' +
+                                '<span style="font-size:0.78rem;font-weight:700;color:#2563eb;background:#eff6ff;padding:2px 8px;border-radius:6px;">⏰ Horário: ' + escapeHtml(o.horaPassagem) + '</span>' +
+                            '</div>' +
+                            '<div style="font-size:0.84rem;color:#334155;display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px;">' +
+                                '<div><strong>Linha:</strong> ' + escapeHtml(o.linhaNumero + (o.linhaDescricao ? ' - ' + o.linhaDescricao : '')) + '</div>' +
+                                '<div><strong>Local:</strong> ' + escapeHtml(o.localNome) + '</div>' +
+                                '<div><strong>Veículo:</strong> ' + escapeHtml(o.veiculoPrefixo) + '</div>' +
+                                '<div><strong>Quantidade:</strong> ' + Number(o.quantidade || 0).toLocaleString('pt-BR') + ' (' + escapeHtml(o.tipoOperacao || 'embarque') + ')</div>' +
+                            '</div>' +
+                            (o.justificativa ? '<div style="font-size:0.82rem;color:#64748b;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #e2e8f0;">💬 ' + escapeHtml(o.justificativa) + '</div>' : '') +
+                            '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">' +
+                                '<button type="button" onclick="decidirObsGeral(' + o.idObsGeral + ', \'rejeitar\')" style="background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;padding:6px 12px;border-radius:8px;font-weight:700;font-size:0.8rem;cursor:pointer;">❌ Rejeitar</button>' +
+                                '<button type="button" onclick="decidirObsGeral(' + o.idObsGeral + ', \'aceitar\')" style="background:#16a34a;color:#ffffff;border:none;padding:6px 14px;border-radius:8px;font-weight:700;font-size:0.8rem;cursor:pointer;">✅ Aceitar e Criar Registro</button>' +
+                            '</div>' +
+                        '</div>';
+                    }).join('');
+                });
+        }
+        function fecharModalObsGeraisPesquisa() {
+            const modal = document.getElementById('modalObsGeraisPesquisa');
+            if (modal) { modal.classList.remove('active'); modal.style.display = 'none'; }
+        }
+        function decidirObsGeral(idObsGeral, decisao) {
+            const fd = new FormData();
+            fd.append('action', 'decidir_observacao_geral');
+            fd.append('idObsGeral', idObsGeral);
+            fd.append('decisao', decisao);
+            fd.append('ajax', '1');
+            fetch('index.php', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.success) {
+                        alert(data.message || 'Operação concluída!');
+                        window.location.reload();
+                    } else {
+                        alert((data && data.message) || 'Erro ao processar observação geral.');
+                    }
+                });
+        }
+
+        function abrirModalCriarRegistroSuperior() {
+            const modal = document.getElementById('modalCriarRegistroSuperior');
+            if (!modal) return;
+            modal.classList.add('active');
+            modal.style.setProperty('display', 'flex', 'important');
+        }
+        function fecharModalCriarRegistroSuperior() {
+            const modal = document.getElementById('modalCriarRegistroSuperior');
+            if (modal) { modal.classList.remove('active'); modal.style.display = 'none'; }
+        }
+        function aoMudarPesquisaCriarRegSuperior() {
+            const pId = document.getElementById('cr_sup_idPesquisa')?.value || '';
+            const meta = (cbPesquisasMetaSup && pId) ? cbPesquisasMetaSup[pId] : null;
+            if (!meta) return;
+            const selL = document.getElementById('cr_sup_idLinha');
+            const selLoc = document.getElementById('cr_sup_idLocal');
+            const selUsu = document.getElementById('cr_sup_idUsuario');
+            if (selL && meta.linhas && meta.linhas.length) {
+                selL.innerHTML = '<option value="">-- Selecione --</option>' + meta.linhas.map(l => '<option value="' + l.idLinha + '">' + escapeHtml(l.numero + (l.descricao ? ' - ' + l.descricao : '')) + '</option>').join('');
+            }
+            if (selLoc && meta.locais && meta.locais.length) {
+                selLoc.innerHTML = '<option value="">-- Selecione --</option>' + meta.locais.map(loc => '<option value="' + loc.idLocal + '">' + escapeHtml(loc.local) + '</option>').join('');
+            }
+            if (selUsu && meta.usuarios && meta.usuarios.length) {
+                selUsu.innerHTML = '<option value="">-- Selecione o pesquisador --</option>' + meta.usuarios.map(u => '<option value="' + u.idusuarios + '">' + escapeHtml(u.nome) + '</option>').join('');
+            }
+        }
+        function salvarCriarRegistroSuperior() {
+            const idPesq = document.getElementById('cr_sup_idPesquisa')?.value || '';
+            const idUsu  = document.getElementById('cr_sup_idUsuario')?.value || '';
+            if (!idPesq || !idUsu) { alert('Selecione a pesquisa e o pesquisador.'); return; }
+            const fd = new FormData();
+            fd.append('action', 'criar_registro_superior');
+            fd.append('idPesquisa', idPesq);
+            fd.append('idUsuario', idUsu);
+            fd.append('idLinha', document.getElementById('cr_sup_idLinha')?.value || '');
+            fd.append('idLocal', document.getElementById('cr_sup_idLocal')?.value || '');
+            fd.append('data', document.getElementById('cr_sup_data')?.value || '');
+            fd.append('hora', document.getElementById('cr_sup_hora')?.value || '');
+            fd.append('idVeiculo', document.getElementById('cr_sup_idVeiculo')?.value || '0');
+            fd.append('quantidade', document.getElementById('cr_sup_quantidade')?.value || '0');
+            fd.append('tipoOperacao', document.getElementById('cr_sup_tipoOperacao')?.value || 'embarque');
+            fd.append('viagem', document.getElementById('cr_sup_viagem')?.value || '');
+            fd.append('observacao', document.getElementById('cr_sup_observacao')?.value || '');
+            fd.append('ajax', '1');
+            fetch('index.php', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.success) {
+                        alert(data.message || 'Registro criado com sucesso!');
+                        window.location.reload();
+                    } else {
+                        alert((data && data.message) || 'Erro ao criar registro.');
+                    }
+                });
+        }
+    </script>
+
+    <?php if ($isAdmin || $isGerente): ?>
+    <!-- MODAL: EDITAR VÍNCULOS DA PESQUISA (PESQUISADORES, SUPERVISORES, VISUALIZADORES) -->
+    <div class="modal-overlay" id="modalEditarVinculosPesquisa" style="z-index: 99999; padding: 16px;" onclick="if(event.target===this) fecharModalEditarVinculosPesquisa();">
+        <div style="width: 100%; max-width: 680px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.35); background: #ffffff;">
+            <div style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; background: #f0fdf4;">
+                <div>
+                    <div id="modal-ev-titulo" style="font-size: 1.05rem; font-weight: 800; color: #166534;">👥 Editar Vínculos da Pesquisa</div>
+                    <div style="font-size: 0.78rem; color: #15803d;">Altere os pesquisadores, supervisores e visualizadores vinculados a esta pesquisa</div>
+                </div>
+                <button type="button" onclick="fecharModalEditarVinculosPesquisa()" style="background: none; border: none; font-size: 1.6rem; color: #94a3b8; cursor: pointer; line-height: 1;">&times;</button>
+            </div>
+            <div style="padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
+                <input type="hidden" id="ev_idPesquisa" value="">
+                <div id="ev-aviso-status" style="display: none; background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; padding: 9px 12px; border-radius: 8px; font-size: 0.8rem; font-weight: 700;">
+                    🔒 Pesquisa encerrada: apenas os Visualizadores podem ser alterados pelo Coordenador.
+                </div>
+                <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <label style="font-weight: 800; font-size: 0.85rem; color: #1e293b;">Pesquisadores Vinculados</label>
+                        <input type="text" placeholder="🔍 Buscar..." onkeyup="cbFiltrarOpcoesGerente('ev-box-pesquisadores', this.value)" style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; width: 140px;">
+                    </div>
+                    <div id="ev-box-pesquisadores" style="border: 1.5px solid #cbd5e1; border-radius: 8px; max-height: 130px; overflow-y: auto; padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; background: #f8fafc;">
+                        <?php foreach ($usuariosPesquisadoresCriacao as $uEv): ?>
+                            <label class="cb-gerente-chk-item" style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1e293b; background: #ffffff; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; cursor: pointer;">
+                                <input type="checkbox" class="ev-chk-pesq" value="<?php echo (int)$uEv['idusuarios']; ?>" style="accent-color: #0054A6;">
+                                <span style="font-weight: 600;"><?php echo htmlspecialchars($uEv['nome'] ?? $uEv['login']); ?></span>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+                <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <label style="font-weight: 800; font-size: 0.85rem; color: #1e293b;">Supervisores Vinculados</label>
+                        <input type="text" placeholder="🔍 Buscar..." onkeyup="cbFiltrarOpcoesGerente('ev-box-supervisores', this.value)" style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; width: 140px;">
+                    </div>
+                    <div id="ev-box-supervisores" style="border: 1.5px solid #cbd5e1; border-radius: 8px; max-height: 120px; overflow-y: auto; padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; background: #f8fafc;">
+                        <?php if (empty($usuariosSupervisoresCriacao)): ?>
+                            <span style="font-size: 0.8rem; color: #94a3b8; grid-column: 1 / -1;">Nenhum supervisor cadastrado.</span>
+                        <?php else: ?>
+                            <?php foreach ($usuariosSupervisoresCriacao as $sEv): ?>
+                                <label class="cb-gerente-chk-item" style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1e293b; background: #ffffff; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; cursor: pointer;">
+                                    <input type="checkbox" class="ev-chk-sup" value="<?php echo (int)$sEv['idusuarios']; ?>" style="accent-color: #b45309;">
+                                    <span style="font-weight: 600;"><?php echo htmlspecialchars($sEv['nome'] ?? $sEv['login']); ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <label style="font-weight: 800; font-size: 0.85rem; color: #1e293b;">Visualizadores Vinculados</label>
+                        <input type="text" placeholder="🔍 Buscar..." onkeyup="cbFiltrarOpcoesGerente('ev-box-visualizadores', this.value)" style="border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; width: 140px;">
+                    </div>
+                    <div id="ev-box-visualizadores" style="border: 1.5px solid #cbd5e1; border-radius: 8px; max-height: 120px; overflow-y: auto; padding: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; background: #f8fafc;">
+                        <?php if (empty($usuariosVisualizadoresCriacao)): ?>
+                            <span style="font-size: 0.8rem; color: #94a3b8; grid-column: 1 / -1;">Nenhum visualizador cadastrado.</span>
+                        <?php else: ?>
+                            <?php foreach ($usuariosVisualizadoresCriacao as $vEv): ?>
+                                <label class="cb-gerente-chk-item" style="display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1e293b; background: #ffffff; padding: 5px 8px; border-radius: 6px; border: 1px solid #e2e8f0; cursor: pointer;">
+                                    <input type="checkbox" class="ev-chk-vis" value="<?php echo (int)$vEv['idusuarios']; ?>" style="accent-color: #0e7490;">
+                                    <span style="font-weight: 600;"><?php echo htmlspecialchars($vEv['nome'] ?? $vEv['login']); ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+            <div style="padding: 14px 20px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 10px; background: #f8fafc;">
+                <button type="button" onclick="fecharModalEditarVinculosPesquisa()" style="padding: 9px 16px; border: 1px solid #cbd5e1; background: #ffffff; color: #475569; border-radius: 8px; font-weight: 600; cursor: pointer;">Cancelar</button>
+                <button type="button" id="btnSalvarVinculosPesq" onclick="salvarVinculosPesquisa()" style="padding: 9px 18px; border: none; background: #15803d; color: #ffffff; border-radius: 8px; font-weight: 700; cursor: pointer;">Salvar Vínculos</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function abrirModalEditarVinculosPesquisa(idPesquisa) {
+            const modal = document.getElementById('modalEditarVinculosPesquisa');
+            if (!modal) return;
+            document.getElementById('ev_idPesquisa').value = idPesquisa;
+            document.getElementById('modal-ev-titulo').textContent = '👥 Editar Vínculos — Pesquisa #' + idPesquisa;
+            const avisoEl = document.getElementById('ev-aviso-status');
+            if (avisoEl) avisoEl.style.display = 'none';
+            document.querySelectorAll('.ev-chk-pesq, .ev-chk-sup, .ev-chk-vis').forEach(c => {
+                c.checked = false;
+                c.disabled = false;
+                if (c.parentElement) { c.parentElement.style.opacity = '1'; c.parentElement.style.cursor = 'pointer'; }
+            });
+            modal.classList.add('active');
+            modal.style.setProperty('display', 'flex', 'important');
+            fetch('index.php?ajax_vinculos_pesquisa=1&idPesquisa=' + encodeURIComponent(idPesquisa))
+                .then(r => r.json())
+                .then(data => {
+                    if (!data || !data.success) {
+                        alert((data && data.message) || 'Erro ao carregar vínculos.');
+                        fecharModalEditarVinculosPesquisa();
+                        return;
+                    }
+                    document.getElementById('modal-ev-titulo').textContent = '👥 Vínculos — ' + (data.pesquisaNome || ('Pesquisa #' + idPesquisa));
+                    const canEditPesqSup = (data.podeEditarPesqSup !== false);
+                    if (avisoEl) avisoEl.style.display = canEditPesqSup ? 'none' : 'block';
+                    const setP = new Set((data.pesquisadores || []).map(Number));
+                    const setS = new Set((data.supervisores || []).map(Number));
+                    const setV = new Set((data.visualizadores || []).map(Number));
+                    document.querySelectorAll('.ev-chk-pesq').forEach(c => {
+                        c.checked = setP.has(Number(c.value));
+                        c.disabled = !canEditPesqSup;
+                        if (c.parentElement) { c.parentElement.style.opacity = canEditPesqSup ? '1' : '0.6'; c.parentElement.style.cursor = canEditPesqSup ? 'pointer' : 'not-allowed'; }
+                    });
+                    document.querySelectorAll('.ev-chk-sup').forEach(c => {
+                        c.checked = setS.has(Number(c.value));
+                        c.disabled = !canEditPesqSup;
+                        if (c.parentElement) { c.parentElement.style.opacity = canEditPesqSup ? '1' : '0.6'; c.parentElement.style.cursor = canEditPesqSup ? 'pointer' : 'not-allowed'; }
+                    });
+                    document.querySelectorAll('.ev-chk-vis').forEach(c => { c.checked = setV.has(Number(c.value)); });
+                });
+        }
+        function fecharModalEditarVinculosPesquisa() {
+            const modal = document.getElementById('modalEditarVinculosPesquisa');
+            if (modal) { modal.classList.remove('active'); modal.style.display = 'none'; }
+        }
+        function salvarVinculosPesquisa() {
+            const idPesq = document.getElementById('ev_idPesquisa')?.value || '';
+            if (!idPesq) return;
+            const fd = new FormData();
+            fd.append('action', 'editar_vinculos_pesquisa');
+            fd.append('idPesquisa', idPesq);
+            document.querySelectorAll('.ev-chk-pesq:checked').forEach(c => fd.append('pesquisadores[]', c.value));
+            document.querySelectorAll('.ev-chk-sup:checked').forEach(c => fd.append('supervisores[]', c.value));
+            document.querySelectorAll('.ev-chk-vis:checked').forEach(c => fd.append('visualizadores[]', c.value));
+            fd.append('ajax', '1');
+            fetch('index.php', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: fd })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.success) {
+                        alert(data.message || 'Vínculos atualizados!');
+                        window.location.href = 'index.php?tab=historico';
+                    } else {
+                        alert((data && data.message) || 'Erro ao salvar vínculos.');
+                    }
+                });
+        }
+        document.addEventListener('DOMContentLoaded', function() {
+            const p = new URLSearchParams(window.location.search);
+            const evId = p.get('editar_vinculos');
+            if (evId) {
+                if (typeof cbAlternarVisaoDashboard === 'function') cbAlternarVisaoDashboard('pesquisas');
+                abrirModalEditarVinculosPesquisa(evId);
+            }
+        });
     </script>
     <?php endif; ?>
 </body>
