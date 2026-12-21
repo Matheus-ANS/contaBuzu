@@ -217,10 +217,22 @@ try {
                 if (!in_array('ativo', $colsVeic)) {
                     $pdo->exec("ALTER TABLE `$targetVeicTable` ADD COLUMN ativo TINYINT(1) NOT NULL DEFAULT 1");
                 }
+                if (!in_array('capacidade', $colsVeic)) {
+                    $pdo->exec("ALTER TABLE `$targetVeicTable` ADD COLUMN capacidade INT NULL DEFAULT NULL");
+                }
                 try {
                     $pdo->exec("ALTER TABLE `$targetVeicTable` MODIFY COLUMN placa VARCHAR(50) NULL");
                     $pdo->exec("ALTER TABLE `$targetVeicTable` MODIFY COLUMN prefixo VARCHAR(50) NOT NULL");
                 } catch (\Exception $exCol) {}
+            }
+        }
+        if ($targetVeicTable === 'cb_veiculo') {
+            $checkLegacyVeic = $pdo->query("SHOW TABLES LIKE 'veiculo'");
+            if ($checkLegacyVeic && count($checkLegacyVeic->fetchAll()) > 0) {
+                $colsLegacyV = $pdo->query("SHOW COLUMNS FROM `veiculo`")->fetchAll(PDO::FETCH_COLUMN);
+                if (is_array($colsLegacyV) && !in_array('capacidade', $colsLegacyV)) {
+                    $pdo->exec("ALTER TABLE `veiculo` ADD COLUMN capacidade INT NULL DEFAULT NULL");
+                }
             }
         }
     } catch (\PDOException $ex) {
@@ -459,6 +471,13 @@ try {
                 $pdo->exec("ALTER TABLE cb_pesquisa ADD COLUMN modoContagem VARCHAR(20) NOT NULL DEFAULT 'livre'");
             }
         } catch (\Exception $exModoCont) {}
+
+        try {
+            $chkObsGeralP = $pdo->query("SHOW COLUMNS FROM cb_pesquisa LIKE 'observacaoGeral'");
+            if (!$chkObsGeralP || count($chkObsGeralP->fetchAll()) === 0) {
+                $pdo->exec("ALTER TABLE cb_pesquisa ADD COLUMN observacaoGeral TEXT NULL");
+            }
+        } catch (\Exception $exObsGeralP) {}
 
         $pdo->exec("CREATE TABLE IF NOT EXISTS cb_pesquisa_veiculos (
             idPesquisa INT NOT NULL,

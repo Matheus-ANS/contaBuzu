@@ -282,6 +282,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             } elseif (in_array($cleanCell, ['descricao', 'desc', 'nomelinha', 'nome', 'linha', 'itinerario', 'descricaodalinha'])) {
                                 $colMap['descricao'] = $idx;
                                 $isHeader = true;
+                            } elseif (in_array($cleanCell, ['capacidade', 'lotacao', 'lugares', 'cap'])) {
+                                $colMap['capacidade'] = $idx;
+                                $isHeader = true;
                             } elseif (in_array($cleanCell, ['ativo', 'status', 'situacao'])) {
                                 $colMap['ativo'] = $idx;
                                 $isHeader = true;
@@ -525,16 +528,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $prefixo = isset($_POST['prefixo']) && trim($_POST['prefixo']) !== '' ? trim($_POST['prefixo']) : $placaFormatada;
                 $placa   = $placaFormatada;
                 $ativo   = isset($_POST['ativo']) ? (int)$_POST['ativo'] : 1;
+                $capacidadeRaw = isset($_POST['capacidade']) ? trim((string)$_POST['capacidade']) : '';
+                $capacidade = ($capacidadeRaw !== '' && (int)$capacidadeRaw > 0) ? (int)$capacidadeRaw : null;
                 $vTable  = $getRealTable('veiculo', 'veiculos');
 
                 if ($action === 'create_veiculo') {
-                    $stmt = $pdo->prepare("INSERT INTO `$vTable` (prefixo, placa, ativo) VALUES (:prefixo, :placa, :ativo)");
-                    $stmt->execute([':prefixo' => $prefixo, ':placa' => $placa, ':ativo' => $ativo]);
+                    $stmt = $pdo->prepare("INSERT INTO `$vTable` (prefixo, placa, capacidade, ativo) VALUES (:prefixo, :placa, :capacidade, :ativo)");
+                    $stmt->execute([':prefixo' => $prefixo, ':placa' => $placa, ':capacidade' => $capacidade, ':ativo' => $ativo]);
                     $mensagemSucesso = "Veículo '$placaFormatada' cadastrado com sucesso!";
                 } else {
                     if ($idVeiculo > 0) {
-                        $stmt = $pdo->prepare("UPDATE `$vTable` SET prefixo = :prefixo, placa = :placa, ativo = :ativo WHERE idVeiculo = :id");
-                        $stmt->execute([':prefixo' => $prefixo, ':placa' => $placa, ':ativo' => $ativo, ':id' => $idVeiculo]);
+                        $stmt = $pdo->prepare("UPDATE `$vTable` SET prefixo = :prefixo, placa = :placa, capacidade = :capacidade, ativo = :ativo WHERE idVeiculo = :id");
+                        $stmt->execute([':prefixo' => $prefixo, ':placa' => $placa, ':capacidade' => $capacidade, ':ativo' => $ativo, ':id' => $idVeiculo]);
                         $mensagemSucesso = "Veículo '$placaFormatada' atualizado com sucesso!";
                     } else {
                         $mensagemErro = "ID do veículo inválido para edição.";
@@ -603,6 +608,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             } elseif (in_array($cleanCell, ['prefixo', 'carro', 'ordem', 'prefixoveiculo'])) {
                                 $colMap['prefixo'] = $idx;
                                 $isHeader = true;
+                            } elseif (in_array($cleanCell, ['capacidade', 'lotacao', 'lugares', 'cap'])) {
+                                $colMap['capacidade'] = $idx;
+                                $isHeader = true;
                             } elseif (in_array($cleanCell, ['ativo', 'status', 'situacao'])) {
                                 $colMap['ativo'] = $idx;
                                 $isHeader = true;
@@ -641,7 +649,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         }
                         fclose($stream);
 
-                        $stmtInsert = $pdo->prepare("INSERT INTO `$vTable` (prefixo, placa, ativo) VALUES (:prefixo, :placa, :ativo)");
+                        $stmtInsert = $pdo->prepare("INSERT INTO `$vTable` (prefixo, placa, capacidade, ativo) VALUES (:prefixo, :placa, :capacidade, :ativo)");
 
                         $inserted = 0;
                         $ignoredDuplicates = 0;
@@ -653,6 +661,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                             $rawPlaca   = isset($colMap['placa'], $r[$colMap['placa']]) ? trim((string)$r[$colMap['placa']]) : '';
                             $rawPrefixo = isset($colMap['prefixo'], $r[$colMap['prefixo']]) ? trim((string)$r[$colMap['prefixo']]) : '';
+                            $rawCap     = isset($colMap['capacidade'], $r[$colMap['capacidade']]) ? trim((string)$r[$colMap['capacidade']]) : '';
                             $rawAtv     = isset($colMap['ativo'], $r[$colMap['ativo']]) ? trim((string)$r[$colMap['ativo']]) : '1';
 
                             if ($rawPlaca === '' && $rawPrefixo !== '') {
@@ -677,12 +686,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $seenInCsv[$limpoPlaca] = true;
 
                             $prefixo = ($rawPrefixo !== '') ? $rawPrefixo : $placaFormatada;
+                            $capacidade = ($rawCap !== '' && (int)$rawCap > 0) ? (int)$rawCap : null;
                             $ativo = in_array(strtolower($rawAtv), ['0', 'inativo', 'nao', 'não', 'n', 'false', 'f']) ? 0 : 1;
 
                             $stmtInsert->execute([
-                                ':prefixo' => $prefixo,
-                                ':placa'   => $placaFormatada,
-                                ':ativo'   => $ativo
+                                ':prefixo'    => $prefixo,
+                                ':placa'      => $placaFormatada,
+                                ':capacidade' => $capacidade,
+                                ':ativo'      => $ativo
                             ]);
                             $inserted++;
                         }
@@ -1575,6 +1586,7 @@ foreach ($sistemas as $s) {
                 document.getElementById('veiculo-id').value = '';
                 document.getElementById('veiculo-prefixo').value = '';
                 document.getElementById('veiculo-placa').value = '';
+                document.getElementById('veiculo-capacidade').value = '';
                 document.getElementById('veiculo-ativo').value = '1';
                 document.getElementById('modal-veiculo-title').innerText = 'Novo Veículo';
                 openModal('modal-veiculo');
@@ -1652,6 +1664,7 @@ foreach ($sistemas as $s) {
             document.getElementById('veiculo-id').value = data.idVeiculo || data.idveiculo || data.id || data.id_veiculo || '';
             document.getElementById('veiculo-prefixo').value = data.prefixo !== undefined ? data.prefixo : '';
             document.getElementById('veiculo-placa').value = (data.placa && data.placa !== '0') ? data.placa : (data.prefixo || '');
+            document.getElementById('veiculo-capacidade').value = (data.capacidade !== undefined && data.capacidade !== null && Number(data.capacidade) > 0) ? String(data.capacidade) : '';
             var ativoVal = (data.ativo !== undefined && data.ativo !== null && data.ativo !== '') ? String(data.ativo) : '1';
             document.getElementById('veiculo-ativo').value = ativoVal;
             document.getElementById('modal-veiculo-title').innerText = 'Editar Veículo';
@@ -2225,6 +2238,7 @@ foreach ($sistemas as $s) {
                                 <th style="text-align: left; padding: 14px 20px; width: 100px;">ID</th>
                                 <th style="text-align: left; padding: 14px 20px;">Nome / Placa (AAA - 9X99)</th>
                                 <th style="text-align: left; padding: 14px 20px; width: 160px;">Prefixo</th>
+                                <th style="text-align: left; padding: 14px 20px; width: 130px;">Capacidade</th>
                                 <th style="text-align: left; padding: 14px 20px;">Status</th>
                                 <th style="text-align: center; padding: 14px 20px; width: 130px;">Ações</th>
                             </tr>
@@ -2239,6 +2253,9 @@ foreach ($sistemas as $s) {
                                             <?php echo !empty($row['placa']) ? htmlspecialchars($row['placa']) : htmlspecialchars($row['prefixo']); ?>
                                         </td>
                                         <td style="padding: 14px 20px;"><span class="badge-numero" style="font-weight: 700; color: #0054A6; background: #eff6ff; padding: 4px 10px; border-radius: 6px; border: 1px solid #bfdbfe; display: inline-block;"><?php echo htmlspecialchars($row['prefixo']); ?></span></td>
+                                        <td style="padding: 14px 20px; font-weight: 700; color: #334155;">
+                                            <?php echo (!empty($row['capacidade']) && (int)$row['capacidade'] > 0) ? ((int)$row['capacidade'] . ' pas.') : '<span style="color:#94a3b8; font-weight:500;">Padrão</span>'; ?>
+                                        </td>
                                         <td style="padding: 14px 20px;">
                                             <?php if ($isRowActive): ?>
                                                 <span class="badge-status-active"><span class="status-dot"></span> Ativo</span>
@@ -2610,6 +2627,11 @@ foreach ($sistemas as $s) {
                     <div class="form-group">
                         <label for="veiculo-prefixo" class="form-label">Prefixo / Número de Ordem (Opcional)</label>
                         <input type="text" name="prefixo" id="veiculo-prefixo" class="form-control" placeholder="Ex: 1001 (se vazio, usa a placa)">
+                    </div>
+                    <div class="form-group">
+                        <label for="veiculo-capacidade" class="form-label">Capacidade de Passageiros (Opcional)</label>
+                        <input type="number" name="capacidade" id="veiculo-capacidade" class="form-control" min="1" max="500" placeholder="Ex: 82">
+                        <small style="color: #64748b; font-size: 0.78rem;">Usada para recalcular o percentual de ocupação deste veículo.</small>
                     </div>
                     <div class="form-group">
                         <label for="veiculo-ativo" class="form-label">Status do Veículo</label>
